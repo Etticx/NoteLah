@@ -169,3 +169,16 @@ test("completing a repeating task schedules the next copy once, with its reminde
   assert.equal(toggleTask(reopened, weekly.id).length, 2, "Re-completing must not add a duplicate");
   assert.equal(toggleTask([createTask("Once", "2026-10-12")], "missing").length, 1);
 });
+
+test("reminders fire once when due, skip finished or long-missed tasks, and fire again after rescheduling", async () => {
+  const { dueReminders } = await import("../electron/reminders");
+  const now = Date.parse("2026-10-12T09:00:00.000Z"), shown = new Set<string>();
+  const due = { ...createTask("Call the clinic", "2026-10-12"), remindAt: "2026-10-12T08:59:00.000Z" };
+  const later = { ...createTask("Later", "2026-10-12"), remindAt: "2026-10-12T10:00:00.000Z" };
+  const finished = { ...due, id: crypto.randomUUID(), completedAt: "2026-10-12T08:00:00.000Z" };
+  const stale = { ...due, id: crypto.randomUUID(), remindAt: "2026-10-10T08:00:00.000Z" };
+  assert.deepEqual(dueReminders([due, later, finished, stale], now, shown).map((task) => task.id), [due.id]);
+  assert.deepEqual(dueReminders([due], now + 30000, shown), [], "Each reminder is shown once");
+  const moved = { ...due, remindAt: "2026-10-12T09:30:00.000Z" };
+  assert.deepEqual(dueReminders([moved], Date.parse("2026-10-12T09:30:00.000Z"), shown).map((task) => task.id), [due.id]);
+});
