@@ -25,6 +25,8 @@ export const taskSchema = z.object({
   note: z.string().max(20000),
   plannedDate: day.nullable(),
   completedAt: timestamp.nullable(),
+  remindAt: timestamp.nullable().default(null),
+  repeat: z.enum(["daily", "weekly", "monthly"]).nullable().default(null),
   createdAt: timestamp,
   updatedAt: timestamp,
 });
@@ -35,7 +37,7 @@ export const workspaceSchema = z.object({
   folders: z.array(folderSchema).max(1000).default([]),
   notes: z.array(noteSchema).max(10000).default([]),
   profile: z.object({ name: z.string().trim().max(100), role: z.string().trim().max(160), bio: z.string().max(1000) }),
-  settings: z.object({ automaticBackups: z.boolean(), weekStartsOn: z.union([z.literal(0), z.literal(1)]) }),
+  settings: z.object({ automaticBackups: z.boolean(), weekStartsOn: z.union([z.literal(0), z.literal(1)]), encryptAtRest: z.boolean().default(false) }),
 }).superRefine((state, context) => {
   const folders = new Set(state.folders.map((folder) => folder.id));
   if (folders.size !== state.folders.length || new Set(state.notes.map((note) => note.id)).size !== state.notes.length) context.addIssue({ code: "custom", message: "Duplicate library IDs" });
@@ -81,7 +83,7 @@ export interface DesktopAPI {
 }
 
 export function emptyWorkspace(): WorkspaceState {
-  return { version: 2, tasks: [], folders: [], notes: [], profile: { name: "", role: "", bio: "" }, settings: { automaticBackups: true, weekStartsOn: 1 } };
+  return { version: 2, tasks: [], folders: [], notes: [], profile: { name: "", role: "", bio: "" }, settings: { automaticBackups: true, weekStartsOn: 1, encryptAtRest: false } };
 }
 
 export function fileKey(file: NoteFile): string { return `${file.sha256}.${file.extension}`; }
@@ -96,7 +98,7 @@ export function createNote(title: string, body: string, folderId: string | null)
 
 export function createTask(title: string, plannedDate: string | null, note = ""): Task {
   const now = new Date().toISOString();
-  return taskSchema.parse({ id: crypto.randomUUID(), title, note, plannedDate, completedAt: null, createdAt: now, updatedAt: now });
+  return taskSchema.parse({ id: crypto.randomUUID(), title, note, plannedDate, completedAt: null, remindAt: null, repeat: null, createdAt: now, updatedAt: now });
 }
 
 export function exportBundle(state: WorkspaceState): ExportBundle {
@@ -116,7 +118,7 @@ function csvCell(value: string): string {
 }
 
 export function tasksCSV(state: WorkspaceState): string {
-  const rows = ["Title,Notes,Planned date,Status,Completed at,Created at"];
-  for (const task of state.tasks) rows.push([task.title, task.note, task.plannedDate ?? "", task.completedAt ? "Completed" : "To do", task.completedAt ?? "", task.createdAt].map(csvCell).join(","));
+  const rows = ["Title,Notes,Planned date,Status,Completed at,Created at,Remind at,Repeats"];
+  for (const task of state.tasks) rows.push([task.title, task.note, task.plannedDate ?? "", task.completedAt ? "Completed" : "To do", task.completedAt ?? "", task.createdAt, task.remindAt ?? "", task.repeat ?? ""].map(csvCell).join(","));
   return `\uFEFF${rows.join("\r\n")}\r\n`;
 }
