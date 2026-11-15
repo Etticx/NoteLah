@@ -27,18 +27,18 @@ export function readDatabase(db: Database): WorkspaceState {
   const check = db.exec("PRAGMA quick_check");
   if (check[0]?.values[0]?.[0] !== "ok") throw new Error("This SQLite backup is damaged.");
   const version = db.exec("PRAGMA user_version")[0]?.values[0]?.[0];
-  if (version !== 1 && version !== 2) throw new Error("This isn't a supported NoteLah SQLite backup.");
+  if (version !== 1 && version !== 2 && version !== 3) throw new Error("This isn't a supported NoteLah SQLite backup.");
   const tasks: unknown[] = [];
   const statement = db.prepare("SELECT * FROM tasks ORDER BY created_at ASC");
   try {
     while (statement.step()) {
       const row = statement.getAsObject();
-      tasks.push({ id: row.id, title: row.title, note: row.note, plannedDate: row.planned_date, completedAt: row.completed_at, createdAt: row.created_at, updatedAt: row.updated_at });
+      tasks.push({ id: row.id, title: row.title, note: row.note, plannedDate: row.planned_date, completedAt: row.completed_at, remindAt: row.remind_at ?? null, repeat: row.repeat ?? null, createdAt: row.created_at, updatedAt: row.updated_at });
     }
   } finally { statement.free(); }
   const folders: unknown[] = [];
   const notes: unknown[] = [];
-  if (version === 2) {
+  if (version !== 1) {
     const folderRows = db.prepare("SELECT * FROM folders ORDER BY rowid");
     try { while (folderRows.step()) { const row = folderRows.getAsObject(); folders.push({ id: row.id, name: row.name, createdAt: row.created_at, updatedAt: row.updated_at }); } } finally { folderRows.free(); }
     const noteRows = db.prepare("SELECT * FROM notes ORDER BY rowid");
@@ -71,16 +71,17 @@ export class DatabaseStore {
       databaseFound = true;
       this.db = new this.SQL.Database(saved);
       this.state = readDatabase(this.db);
-      if (this.db.exec("PRAGMA user_version")[0].values[0][0] === 1) {
-        await atomicWrite(path.join(this.directory, "backups", `NoteLah-before-notes-upgrade-${Date.now()}.sqlite`), this.db.export());
-        this.createLibraryTables();
+      const version = this.db.exec("PRAGMA user_version")[0].values[0][0];
+      if (version !== 3) {
+        await atomicWrite(path.join(this.directory, "backups", `NoteLah-before-${version === 1 ? "notes-" : ""}upgrade-${Date.now()}.sqlite`), this.db.export());
+        this.migrate();
         await this.commit(this.state);
       }
     } catch (error) {
       if (databaseFound || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       this.db = new this.SQL.Database();
       this.db.run("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL, planned_date TEXT, completed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE INDEX tasks_planned_date ON tasks(planned_date); CREATE INDEX tasks_completed_at ON tasks(completed_at); CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL); PRAGMA user_version = 1;");
-      this.createLibraryTables();
+      this.migrate();
       await this.save(emptyWorkspace());
     }
     try {
@@ -94,8 +95,10 @@ export class DatabaseStore {
 
   load(): WorkspaceState { return structuredClone(this.state); }
 
-  private createLibraryTables() {
-    this.db.run("CREATE TABLE IF NOT EXISTS folders (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, folder_id TEXT, file_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE INDEX IF NOT EXISTS notes_folder ON notes(folder_id); PRAGMA user_version = 2;");
+  private migrate() {
+    if (this.db.exec("PRAGMA user_version")[0].values[0][0] === 1) this.db.run("CREATE TABLE IF NOT EXISTS folders (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, folder_id TEXT, file_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE INDEX IF NOT EXISTS notes_folder ON notes(folder_id); PRAGMA user_version = 2;");
+    // Version 3 adds reminders and repeating tasks; new columns go last to match INSERT order.
+    if (this.db.exec("PRAGMA user_version")[0].values[0][0] === 2) this.db.run("ALTER TABLE tasks ADD COLUMN remind_at TEXT; ALTER TABLE tasks ADD COLUMN repeat TEXT; PRAGMA user_version = 3;");
   }
 
   async save(input: WorkspaceState) {
@@ -112,8 +115,8 @@ export class DatabaseStore {
     this.db.run("BEGIN TRANSACTION");
     try {
       this.db.run("DELETE FROM tasks");
-      const insert = this.db.prepare("INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?, ?)");
-      try { for (const task of next.tasks) insert.run([task.id, task.title, task.note, task.plannedDate, task.completedAt, task.createdAt, task.updatedAt]); } finally { insert.free(); }
+      const insert = this.db.prepare("INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      try { for (const task of next.tasks) insert.run([task.id, task.title, task.note, task.plannedDate, task.completedAt, task.createdAt, task.updatedAt, task.remindAt, task.repeat]); } finally { insert.free(); }
       this.db.run("DELETE FROM notes; DELETE FROM folders;");
       const folderInsert = this.db.prepare("INSERT INTO folders VALUES (?, ?, ?, ?)");
       try { for (const folder of next.folders) folderInsert.run([folder.id, folder.name, folder.createdAt, folder.updatedAt]); } finally { folderInsert.free(); }

@@ -124,3 +124,29 @@ test("daily backup retention keeps seven snapshots and preserves recovery copies
     reopened.close();
   } finally { store.close(); await cleanup(directory); }
 });
+
+test("a version-two database upgrades to version three and keeps reminders and repeats", async () => {
+  const { store, directory } = await temporaryStore();
+  try {
+    const task = createTask("Weekly review", "2026-10-12");
+    await store.save({ ...emptyWorkspace(), tasks: [task] });
+    store.close();
+    const initSqlJs = (await import("sql.js")).default;
+    const SQL = await initSqlJs({ locateFile: () => wasm });
+    // Rebuild the file as a version-two database without the new columns.
+    const legacy = new SQL.Database(await fs.readFile(path.join(directory, "notelah.sqlite")));
+    legacy.run("CREATE TABLE old AS SELECT id, title, note, planned_date, completed_at, created_at, updated_at FROM tasks; DROP TABLE tasks; ALTER TABLE old RENAME TO tasks; PRAGMA user_version = 2;");
+    await fs.writeFile(path.join(directory, "notelah.sqlite"), legacy.export()); legacy.close();
+    const reopened = new DatabaseStore(directory);
+    await reopened.initialize(wasm);
+    assert.deepEqual(reopened.load().tasks, [task]);
+    assert.ok((await fs.readdir(reopened.backupFolder)).some((name) => name.startsWith("NoteLah-before-upgrade-")));
+    const repeating = { ...task, remindAt: "2026-10-12T09:00:00.000Z", repeat: "weekly" as const };
+    await reopened.save({ ...reopened.load(), tasks: [repeating] });
+    reopened.close();
+    const again = new DatabaseStore(directory);
+    await again.initialize(wasm);
+    assert.deepEqual(again.load().tasks, [repeating]);
+    again.close();
+  } finally { store.close(); await cleanup(directory); }
+});
