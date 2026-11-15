@@ -182,3 +182,39 @@ test("reminders fire once when due, skip finished or long-missed tasks, and fire
   const moved = { ...due, remindAt: "2026-10-12T09:30:00.000Z" };
   assert.deepEqual(dueReminders([moved], Date.parse("2026-10-12T09:30:00.000Z"), shown).map((task) => task.id), [due.id]);
 });
+
+test("encryption at rest seals the database and automatic backups, keeps manual backups portable, and can be turned off", async () => {
+  const { isSealed } = await import("../electron/database");
+  // A stand-in for the Windows-account cipher: reversible, and hides the plain text.
+  const cipher = { encrypt: (bytes: Buffer) => Buffer.from(bytes.map((byte) => byte ^ 0x5a)), decrypt: (bytes: Buffer) => Buffer.from(bytes.map((byte) => byte ^ 0x5a)) };
+  const directory = path.resolve("work", `test-data-${crypto.randomUUID()}`);
+  const store = new DatabaseStore(directory, cipher);
+  try {
+    await store.initialize(wasm);
+    const plainAuto = (await fs.readdir(store.backupFolder)).find((name) => name.startsWith("NoteLah-auto-"))!;
+    assert.ok(!isSealed(await fs.readFile(path.join(store.backupFolder, plainAuto))));
+    const state = { ...emptyWorkspace(), tasks: [createTask("Secret dentist appointment", "2026-10-12")] };
+    state.settings.encryptAtRest = true;
+    await store.save(state);
+    const disk = await fs.readFile(store.databasePath);
+    assert.ok(isSealed(disk)); assert.ok(!disk.toString("latin1").includes("Secret dentist"));
+    assert.ok(isSealed(await fs.readFile(path.join(store.backupFolder, plainAuto))), "Older automatic backups are encrypted when the setting is turned on");
+    assert.deepEqual(await store.readBackup(await fs.readFile(path.join(store.backupFolder, plainAuto))), emptyWorkspace());
+    await store.backup(path.join(directory, "manual.sqlite"));
+    assert.ok(!isSealed(await fs.readFile(path.join(directory, "manual.sqlite"))), "Manual backups stay portable");
+    store.close();
+    const reopened = new DatabaseStore(directory, cipher);
+    await reopened.initialize(wasm);
+    assert.deepEqual(reopened.load(), state);
+    await reopened.save({ ...state, settings: { ...state.settings, encryptAtRest: false } });
+    assert.ok(!isSealed(await fs.readFile(reopened.databasePath)));
+    await reopened.save(state);
+    reopened.close();
+    await assert.rejects(() => new DatabaseStore(directory).initialize(wasm), /encrypted/);
+    const withoutCipher = new DatabaseStore(path.resolve("work", `test-data-${crypto.randomUUID()}`));
+    await withoutCipher.initialize(wasm);
+    await assert.rejects(() => withoutCipher.save(state), /isn't available/);
+    assert.ok(!isSealed(await fs.readFile(withoutCipher.databasePath)), "A failed encrypted save leaves the old file");
+    withoutCipher.close(); await cleanup(withoutCipher.directory);
+  } finally { store.close(); await cleanup(directory); }
+});

@@ -14,6 +14,16 @@ export async function atomicWrite(destination: string, bytes: string | Uint8Arra
   await fs.rename(temporary, destination);
 }
 
+/** Encrypts whole files; main.ts supplies one backed by the Windows account (Electron safeStorage). */
+export type Cipher = { encrypt(bytes: Buffer): Buffer; decrypt(bytes: Buffer): Buffer };
+const SEALED = Buffer.from("NOTELAH-SEALED-1:");
+export const isSealed = (bytes: Uint8Array) => Buffer.from(bytes.subarray(0, SEALED.length)).equals(SEALED);
+export function unseal(bytes: Uint8Array, cipher?: Cipher): Uint8Array {
+  if (!isSealed(bytes)) return bytes;
+  if (!cipher) throw new Error("This NoteLah data is encrypted and can only be opened by the Windows account that encrypted it.");
+  return cipher.decrypt(Buffer.from(bytes.subarray(SEALED.length)));
+}
+
 function value(db: Database, key: string): unknown {
   const statement = db.prepare("SELECT value FROM metadata WHERE key = ?");
   try {
@@ -57,9 +67,17 @@ export class DatabaseStore {
   backupError: string | null = null;
   readonly library: FileLibrary;
 
-  constructor(readonly directory: string) { this.automaticFolder = path.join(directory, "backups"); this.library = new FileLibrary(path.join(directory, "files")); }
+  constructor(readonly directory: string, private readonly cipher?: Cipher) { this.automaticFolder = path.join(directory, "backups"); this.library = new FileLibrary(path.join(directory, "files")); }
   get databasePath() { return path.join(this.directory, "notelah.sqlite"); }
   get backupFolder() { return this.automaticFolder; }
+  get encryptionAvailable() { return !!this.cipher; }
+  /** Bytes as written to disk: sealed when encryption at rest is on. */
+  toDisk(bytes: Uint8Array, encrypt = this.state?.settings.encryptAtRest ?? false): Uint8Array {
+    if (!encrypt) return bytes;
+    if (!this.cipher) throw new Error("Encryption isn't available on this computer. Turn off encryption in Settings.");
+    return Buffer.concat([SEALED, this.cipher.encrypt(Buffer.from(bytes))]);
+  }
+  fromDisk(bytes: Uint8Array): Uint8Array { return unseal(bytes, this.cipher); }
   get filesBytes() { return [...new Map(this.state.notes.filter((note) => note.file).map((note) => [fileKey(note.file!), note.file!.size])).values()].reduce((total, size) => total + size, 0); }
 
   async initialize(wasmPath: string) {
@@ -69,11 +87,11 @@ export class DatabaseStore {
     try {
       const saved = await fs.readFile(this.databasePath);
       databaseFound = true;
-      this.db = new this.SQL.Database(saved);
+      this.db = new this.SQL.Database(this.fromDisk(saved));
       this.state = readDatabase(this.db);
       const version = this.db.exec("PRAGMA user_version")[0].values[0][0];
       if (version !== 3) {
-        await atomicWrite(path.join(this.directory, "backups", `NoteLah-before-${version === 1 ? "notes-" : ""}upgrade-${Date.now()}.sqlite`), this.db.export());
+        await atomicWrite(path.join(this.directory, "backups", `NoteLah-before-${version === 1 ? "notes-" : ""}upgrade-${Date.now()}.sqlite`), this.toDisk(this.db.export(), this.state.settings.encryptAtRest));
         this.migrate();
         await this.commit(this.state);
       }
@@ -125,12 +143,13 @@ export class DatabaseStore {
       this.db.run("INSERT OR REPLACE INTO metadata VALUES (?, ?)", ["profile", JSON.stringify(next.profile)]);
       this.db.run("INSERT OR REPLACE INTO metadata VALUES (?, ?)", ["settings", JSON.stringify(next.settings)]);
       this.db.run("COMMIT");
-      await atomicWrite(this.databasePath, this.db.export());
+      await atomicWrite(this.databasePath, this.toDisk(this.db.export(), next.settings.encryptAtRest));
       this.state = next;
     } catch (error) {
       this.db.close(); this.db = new this.SQL.Database(previous);
       throw error;
     }
+    if (next.settings.encryptAtRest && !oldState?.settings.encryptAtRest) await this.sealBackups().catch((error: Error) => { this.backupError = `Your work is saved and encrypted, but older automatic backups couldn't be encrypted. ${error.message}`; });
     await this.attemptAutoBackup();
     const retained = new Set(next.notes.filter((note) => note.file).map((note) => fileKey(note.file!)));
     const removed = new Map(oldState?.notes.filter((note) => note.file && !retained.has(fileKey(note.file))).map((note) => [fileKey(note.file!), note.file!]) ?? []);
@@ -143,7 +162,7 @@ export class DatabaseStore {
   }
 
   async decodeBackup(bytes: Uint8Array): Promise<{ state: WorkspaceState; files: FileContents }> {
-    const database = new this.SQL.Database(bytes);
+    const database = new this.SQL.Database(this.fromDisk(bytes));
     try {
       const state = readDatabase(database);
       const files: FileContents = new Map();
@@ -205,7 +224,8 @@ export class DatabaseStore {
     return JSON.stringify({ ...exportBundle(this.state), fileData }, null, 2);
   }
 
-  async backup(destination: string) {
+  /** Manual backups stay unencrypted so they can be restored on another computer. */
+  async backup(destination: string, encrypt = false) {
     if (path.resolve(destination).toLowerCase() === path.resolve(this.databasePath).toLowerCase()) throw new Error("Choose a different file from your active database.");
     if (path.resolve(destination).toLowerCase().startsWith(path.resolve(this.library.directory).toLowerCase() + path.sep)) throw new Error("Choose a backup location outside the imported files folder.");
     const snapshot = new this.SQL.Database(this.db.export());
@@ -215,14 +235,14 @@ export class DatabaseStore {
       try { for (const note of this.state.notes) if (note.file) insert.run([fileKey(note.file), await this.library.read(note.file)]); } finally { insert.free(); }
       const bytes = snapshot.export();
       if (bytes.length > MAX_BACKUP_BYTES) throw new Error("The complete backup exceeds 100 MB. Reduce the library size before backing up.");
-      await atomicWrite(destination, bytes);
+      await atomicWrite(destination, this.toDisk(bytes, encrypt));
     } finally { snapshot.close(); }
     this.lastBackup = new Date().toISOString();
   }
 
   async backupBeforeRestore() {
     const suffix = new Date().toISOString().replaceAll(/[:.]/g, "-");
-    await this.backup(path.join(this.automaticFolder, `NoteLah-before-restore-${suffix}.sqlite`));
+    await this.backup(path.join(this.automaticFolder, `NoteLah-before-restore-${suffix}.sqlite`), this.state.settings.encryptAtRest);
   }
 
   async chooseFolder(folder: string) {
@@ -249,10 +269,18 @@ export class DatabaseStore {
     if (!this.state?.settings.automaticBackups) return;
     const today = localDate();
     if (today === this.lastAutomaticDay) return;
-    await this.backup(path.join(this.automaticFolder, `NoteLah-auto-${today}.sqlite`));
+    await this.backup(path.join(this.automaticFolder, `NoteLah-auto-${today}.sqlite`), this.state.settings.encryptAtRest);
     this.lastAutomaticDay = today;
     const files = (await fs.readdir(this.automaticFolder)).filter((name) => /^NoteLah-auto-\d{4}-\d{2}-\d{2}\.sqlite$/.test(name)).sort();
     for (const name of files.slice(0, -7)) await fs.unlink(path.join(this.automaticFolder, name));
+  }
+
+  /** Encrypts the automatic and recovery copies already in the backup folder when encryption is turned on. */
+  private async sealBackups() {
+    for (const name of (await fs.readdir(this.automaticFolder)).filter((file) => /^NoteLah-.*\.sqlite$/.test(file))) {
+      const file = path.join(this.automaticFolder, name), bytes = await fs.readFile(file);
+      if (!isSealed(bytes)) await atomicWrite(file, this.toDisk(bytes, true));
+    }
   }
 
   private async attemptAutoBackup() {
