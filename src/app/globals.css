@@ -340,3 +340,6 @@ h2 { font-size: 14px; font-weight: 600; letter-spacing: -.2px; }
 .chat-footer { display: flex; justify-content: space-between; gap: 15px; margin-top: 14px; flex-wrap: wrap; }
 .chat-source-preview { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.9; max-height: 50vh; overflow: auto; margin: 18px 0; }
 .chat-source-label { font-size: 11px; color: var(--muted); }
+.capture { display: flex; align-items: center; gap: 10px; height: 100vh; padding: 0 18px; color: var(--muted); background: var(--paper); border: 1px solid var(--line); border-radius: 10px; }
+.capture input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 15px; }
+.capture-error { color: var(--danger); font-size: 12px; }

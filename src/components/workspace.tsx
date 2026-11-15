@@ -86,6 +86,12 @@ export default function Workspace() {
     }).catch((error: Error) => { if (currentRevision === revision.current) { statusRef.current = "error"; setStatus("error"); setError(error.message); } });
   }, []);
 
+  useEffect(() => window.notelah?.onCapture((title) => {
+    // Wait for the workspace to load and for any plan change, so a captured task is never dropped or overwritten.
+    const add = () => { if (statusRef.current === "loading" || agentMutation.current) { setTimeout(add, 500); return; } persist({ ...stateRef.current, tasks: [...stateRef.current.tasks, createTask(title, localDate())] }); setNotice(sampleRef.current ? "Added to the sample workspace, which isn't saved." : `Added to Today: ${title}`); };
+    add();
+  }), [persist]);
+
   const updateTask = (id: string, fields: Partial<Task>) => persist({ ...stateRef.current, tasks: stateRef.current.tasks.map((task) => task.id === id ? { ...task, ...fields, updatedAt: new Date().toISOString() } : task) });
   const toggle = (task: Task) => persist({ ...stateRef.current, tasks: toggleTask(stateRef.current.tasks, task.id) });
   const addTask = (event: React.FormEvent) => {

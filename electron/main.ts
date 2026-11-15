@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, protocol, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, Notification, protocol, shell, Tray } from "electron";
 import { z } from "zod";
 import { mkdirSync, promises as fs } from "node:fs";
 import path from "node:path";
@@ -32,6 +32,8 @@ let dirty = false;
 let closingDialog = false;
 let quitting = false;
 let tray: Tray | null = null;
+let captureWindow: BrowserWindow | null = null;
+const captureShortcut = "CommandOrControl+Shift+Space";
 let trayHintShown = false;
 const notified = new Set<string>();
 let queue: Promise<unknown> = Promise.resolve();
@@ -45,6 +47,12 @@ function serial<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 function showWindow() { if (window?.isMinimized()) window.restore(); window?.show(); window?.focus(); }
+
+function toggleCapture() {
+  if (!captureWindow) return;
+  if (captureWindow.isVisible()) { captureWindow.hide(); return; }
+  captureWindow.center(); captureWindow.show(); captureWindow.focus();
+}
 
 function notify(title: string, body: string) {
   if (!Notification.isSupported()) return;
@@ -183,8 +191,23 @@ else {
       });
       tray = new Tray(path.join(app.getAppPath(), "assets/icon.png"));
       tray.setToolTip("NoteLah");
-      tray.setContextMenu(Menu.buildFromTemplate([{ label: "Open NoteLah", click: showWindow }, { type: "separator" }, { label: "Quit NoteLah", click: () => app.quit() }]));
+      tray.setContextMenu(Menu.buildFromTemplate([{ label: "Open NoteLah", click: showWindow }, { label: "Quick add (Ctrl+Shift+Space)", click: toggleCapture }, { type: "separator" }, { label: "Quit NoteLah", click: () => app.quit() }]));
       tray.on("click", showWindow);
+      captureWindow = new BrowserWindow({ width: 560, height: 64, frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: true, show: false, backgroundColor: "#ffffff", webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+      captureWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      captureWindow.webContents.on("will-navigate", (event) => event.preventDefault());
+      captureWindow.on("blur", () => captureWindow?.hide());
+      captureWindow.on("close", (event) => { if (!quitting) { event.preventDefault(); captureWindow?.hide(); } });
+      void captureWindow.loadURL("notelah://app/capture/");
+      ipcMain.handle("capture:add", (event, argument) => {
+        if (event.sender !== captureWindow?.webContents) throw new Error("Untrusted request");
+        const title = z.string().trim().min(1).max(500).parse(argument);
+        // The main window owns saving, so the task goes through its normal save path.
+        window!.webContents.send("capture:task", title);
+        captureWindow.hide();
+      });
+      ipcMain.on("capture:hide", (event) => { if (event.sender === captureWindow?.webContents) captureWindow.hide(); });
+      if (!globalShortcut.register(captureShortcut, toggleCapture)) notify("Quick add shortcut unavailable", "Another app is using Ctrl+Shift+Space. Use Quick add from the tray icon instead.");
       // Reminders read saved tasks only; the renderer stays the single writer.
       setInterval(() => { for (const task of dueReminders(store.load().tasks, Date.now(), notified)) notify("NoteLah reminder", task.title); }, 30_000);
       window.on("close", (event) => {
@@ -208,4 +231,5 @@ else {
   });
 }
 app.on("window-all-closed", () => app.quit());
+app.on("will-quit", () => globalShortcut.unregisterAll());
 app.on("before-quit", () => { quitting = true; if (!dirty) { agent?.clear(); rag?.cancel(); store?.close(); } });

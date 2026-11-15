@@ -81,6 +81,9 @@ export interface DesktopAPI {
   importDroppedNotes(folderId: string | null, files: File[]): Promise<{ state: WorkspaceState; info: StorageInfo }>;
   openNoteFile(noteId: string): Promise<void>;
   openNotesFolder(): Promise<void>;
+  capture(title: string): Promise<void>;
+  hideCapture(): void;
+  onCapture(listener: (title: string) => void): () => void;
 }
 
 export function emptyWorkspace(): WorkspaceState {
