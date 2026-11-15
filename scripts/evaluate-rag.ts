@@ -1,9 +1,12 @@
 // Repeatable retrieval evaluation with real local embeddings and synthetic notes.
-// Does not load or write the user's workspace. Run: npx tsx scripts/evaluate-rag.ts
+// Does not load or write the user's workspace.
+// Run: npx tsx scripts/evaluate-rag.ts [embedding-model]   (default nomic-embed-text:latest)
+//      npx tsx scripts/evaluate-rag.ts --keyword-only      (no Ollama needed; BM25 only)
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { Ollama } from "../electron/ollama";
 import { structuredChunks } from "../electron/chunking";
+import { mean, recallAtK, reciprocalRank } from "../electron/evaluation";
 import { rankCandidates, selectContext, type Chunk, type RetrievalMode } from "../electron/retrieval";
 
 const documents = [
@@ -27,41 +30,54 @@ const cases = [
   { question: "What should I prepare for my supervisor?", relevant: ["meeting:Next steps"] },
   { question: "When is the next supervisor meeting?", relevant: ["meeting:Schedule"] },
   { question: "What ingredients do I need for dinner?", relevant: ["cooking:Ingredients"] },
+  // Paraphrases share few words with the notes, so they show where vectors help keyword search.
+  { question: "What groceries should I pick up for tonight's meal?", relevant: ["cooking:Ingredients"] },
+  { question: "What must I pack for the trip?", relevant: ["travel:Packing"] },
+  { question: "When do I have to return my borrowed books?", relevant: ["library:Deadline"] },
+  { question: "What do I need to bring to the presentation session?", relevant: ["workshop:Requirements"] },
+  { question: "Which machine learning subjects should I read up on?", relevant: ["reading:Topics"] },
 ];
+const K = [1, 3, 5];
 
 async function main() {
-  const ollama = new Ollama(); const model = "nomic-embed-text:latest";
-  const available = await ollama.models();
-  if (!available.some((item) => item.name === model && item.embedding)) throw new Error("Install nomic-embed-text in local Ollama first.");
-  const chunks: Chunk[] = documents.flatMap((doc) => structuredChunks([{ text: doc.text, page: null }]).map((piece, index) => ({ ...piece, id: `${doc.id}-${index}`, noteId: doc.id, title: doc.title, folderId: null, vector: [] })));
+  const keywordOnly = process.argv.includes("--keyword-only");
+  const model = process.argv.slice(2).find((arg) => !arg.startsWith("--")) ?? "nomic-embed-text:latest";
+  const ollama = new Ollama();
+  const available = keywordOnly ? [] : await ollama.models();
+  if (!keywordOnly && !available.some((item) => item.name === model && item.embedding)) throw new Error(`Install ${model} in local Ollama first, or run with --keyword-only.`);
+  const chunks: Chunk[] = documents.flatMap((doc) => structuredChunks([{ text: doc.text, page: null }]).map((piece, index) => ({ ...piece, id: `${doc.id}-${index}`, noteId: doc.id, title: doc.title, folderId: null, vector: [0] })));
   const embeddingStart = performance.now();
-  for (let start = 0; start < chunks.length; start += 8) {
-    console.log(`Embedding evaluation fixtures ${start + 1}/${chunks.length}`);
-    const batch = chunks.slice(start, start + 8);
-    const vectors = await ollama.embed(model, batch.map((chunk) => `search_document: ${chunk.title}\n${chunk.sectionHeading ?? ""}\n${chunk.text}`));
-    batch.forEach((chunk, i) => { chunk.vector = vectors[i]; });
+  let vectors: number[][] = cases.map(() => [0]);
+  if (!keywordOnly) {
+    for (let start = 0; start < chunks.length; start += 8) {
+      console.log(`Embedding evaluation fixtures ${start + 1}/${chunks.length}`);
+      const batch = chunks.slice(start, start + 8);
+      const embedded = await ollama.embed(model, batch.map((chunk) => `search_document: ${chunk.title}
+${chunk.sectionHeading ?? ""}
+${chunk.text}`));
+      batch.forEach((chunk, i) => { chunk.vector = embedded[i]; });
+    }
+    vectors = await ollama.embed(model, cases.map((item) => `search_query: ${item.question}`));
   }
-  const vectors = await ollama.embed(model, cases.map((item) => `search_query: ${item.question}`));
   const embeddingMs = Math.round(performance.now() - embeddingStart);
   const section = (chunk: Pick<Chunk, "noteId" | "sectionHeading">) => `${chunk.noteId}:${chunk.sectionHeading}`;
-  const modes: RetrievalMode[] = ["keyword", "vector", "hybrid"];
+  const modes: RetrievalMode[] = keywordOnly ? ["keyword"] : ["keyword", "vector", "hybrid"];
+  const byId = new Map(chunks.map((chunk) => [chunk.id, chunk]));
   const rows = cases.map((item, index) => ({ question: item.question, expectedSections: item.relevant, results: modes.map((mode) => {
     const started = performance.now();
     const ranked = rankCandidates(chunks, item.question, vectors[index], mode);
-    const ids = new Map(chunks.map((chunk) => [chunk.id, chunk]));
-    const sections = ranked.candidates.map((candidate) => section(ids.get(candidate.id)!));
-    const firstRelevant = sections.findIndex((name) => item.relevant.includes(name));
-    const found = new Set(sections.slice(0, 3).filter((name) => item.relevant.includes(name)));
+    const sections = ranked.candidates.map((candidate) => section(byId.get(candidate.id)!));
     const context = selectContext(chunks, ranked.candidates);
-    return { mode, recallAt3: found.size / item.relevant.length, reciprocalRank: firstRelevant < 0 ? 0 : 1 / (firstRelevant + 1), contextHasExpectedEvidence: item.relevant.every((name) => context.some((source) => section(source) === name)), topSections: sections.slice(0, 3), rankingMs: Math.round((performance.now() - started) * 100) / 100 };
+    return { mode, recall: Object.fromEntries(K.map((k) => [`@${k}`, recallAtK(sections, item.relevant, k)])), reciprocalRank: reciprocalRank(sections, item.relevant), contextHasExpectedEvidence: item.relevant.every((name) => context.some((source) => section(source) === name)), topSections: sections.slice(0, 3), rankingMs: Math.round((performance.now() - started) * 100) / 100 };
   }) }));
   const summary = modes.map((mode) => {
     const results = rows.map((row) => row.results.find((result) => result.mode === mode)!);
-    return { mode, meanRecallAt3: results.reduce((sum, row) => sum + row.recallAt3, 0) / rows.length, mrr: results.reduce((sum, row) => sum + row.reciprocalRank, 0) / rows.length, contextEvidenceCoverage: results.filter((row) => row.contextHasExpectedEvidence).length / rows.length };
+    return { mode, ...Object.fromEntries(K.map((k) => [`recall@${k}`, mean(results.map((row) => row.recall[`@${k}`]))])), mrr: mean(results.map((row) => row.reciprocalRank)), contextEvidenceCoverage: mean(results.map((row) => row.contextHasExpectedEvidence ? 1 : 0)) };
   });
-  await fs.mkdir('work', { recursive: true });
-  const report = path.resolve('work', `rag-evaluation-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
-  await fs.writeFile(report, JSON.stringify({ model, modelDigest: available.find((item) => item.name === model)!.digest, corpus: "Synthetic fixture notes; not a production-quality benchmark", questions: cases.length, chunks: chunks.length, embeddingMs, summary, rows }, null, 2), { flag: "wx" });
-  console.log(JSON.stringify({ report, embeddingMs, summary }, null, 2));
+  await fs.mkdir("work", { recursive: true });
+  const report = path.resolve("work", `rag-evaluation-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
+  await fs.writeFile(report, JSON.stringify({ model: keywordOnly ? null : model, modelDigest: available.find((item) => item.name === model)?.digest ?? null, corpus: "Synthetic fixture notes; not a production-quality benchmark", questions: cases.length, chunks: chunks.length, embeddingMs, summary, rows }, null, 2), { flag: "wx" });
+  console.table(summary.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, typeof value === "number" ? Number(value.toFixed(3)) : value]))));
+  console.log(`Full report: ${report}`);
 }
 void main().catch((error) => { console.error(error); process.exitCode = 1; });
