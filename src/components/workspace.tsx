@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Bell, CalendarDays, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Circle, MessageCircle, FileText, Folder, HardDrive, Inbox, Menu, MoreHorizontal, Pencil, Plus, Repeat, Search, Settings2, ShieldCheck, Sparkles, Trash2, UserRound, X } from "lucide-react";
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Bell, CalendarDays, CalendarRange, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Circle, MessageCircle, FileText, Folder, HardDrive, Inbox, Menu, MoreHorizontal, Pencil, Plus, Repeat, Search, Settings2, ShieldCheck, Sparkles, Trash2, UserRound, X } from "lucide-react";
 import Modal from "./dialog";
 import ActivityGrid from "./activity-grid";
+import Calendar from "./calendar";
 import ChatWorkspace from "./chat-workspace";
 import NotesWorkspace, { formatBytes } from "./notes-workspace";
 import { createTask, emptyWorkspace, toggleTask, type RestorePreview, type StorageInfo, type Task, type WorkspaceState } from "@/lib/model";
@@ -12,10 +13,10 @@ import { backupWorkspace, exportWorkspace, importBrowserFile, loadWorkspace, res
 import { completionDay, friendlyDay, localDate, parseDay, shiftDay } from "@/lib/dates";
 import type { AgentReceipt } from "@/lib/agent-types";
 
-type View = "today" | "later" | "notes" | "chat" | "profile" | "settings";
+type View = "today" | "calendar" | "later" | "notes" | "chat" | "profile" | "settings";
 type Status = "loading" | "saved" | "saving" | "error";
 const navigation: { id: View; label: string; icon: typeof CalendarDays }[] = [
-  { id: "today", label: "Today", icon: CalendarDays }, { id: "later", label: "Later", icon: Inbox }, { id: "notes", label: "Notes", icon: FileText }, { id: "chat", label: "Chat", icon: MessageCircle }, { id: "profile", label: "My profile", icon: UserRound }, { id: "settings", label: "Settings", icon: Settings2 },
+  { id: "today", label: "Today", icon: CalendarDays }, { id: "calendar", label: "Calendar", icon: CalendarRange }, { id: "later", label: "Later", icon: Inbox }, { id: "notes", label: "Notes", icon: FileText }, { id: "chat", label: "Chat", icon: MessageCircle }, { id: "profile", label: "My profile", icon: UserRound }, { id: "settings", label: "Settings", icon: Settings2 },
 ];
 
 export default function Workspace() {
@@ -221,7 +222,7 @@ export default function Workspace() {
           </section>
           {completed.length > 0 && <section className="completed-section"><div className="section-heading"><h2><CheckCheck size={16} />Completed<span className="section-count">{completed.length}</span></h2></div><TaskList items={completed} done /></section>}
           {!state.tasks.length && info && <button className="sample-link" onClick={sampleWorkspace}>Try a sample workspace<ArrowUpRight size={12} /></button>}
-        </> : view === "notes" ? <NotesWorkspace state={state} info={info} busy={busy} onChange={(update) => persist(update(stateRef.current))} onDraftDirty={setNoteDraftDirty} onImport={(folderId) => action(async () => { const result = await window.notelah!.importNotes(folderId); if (result) { stateRef.current = result.state; setState(result.state); setInfo(result.info); setNotice("Files copied into your library."); } })} onDropFiles={(folderId, files) => action(async () => { const result = await window.notelah!.importDroppedNotes(folderId, files); stateRef.current = result.state; setState(result.state); setInfo(result.info); setNotice("Files copied into your library."); })} onOpenFile={(id) => action(async () => { await window.notelah!.openNoteFile(id); })} /> : view === "profile" ? <>
+        </> : view === "calendar" ? <Calendar tasks={state.tasks} weekStartsOn={state.settings.weekStartsOn} onDay={(day) => { go("today"); setSelectedDay(day); }} /> : view === "notes" ? <NotesWorkspace state={state} info={info} busy={busy} onChange={(update) => persist(update(stateRef.current))} onDraftDirty={setNoteDraftDirty} onImport={(folderId) => action(async () => { const result = await window.notelah!.importNotes(folderId); if (result) { stateRef.current = result.state; setState(result.state); setInfo(result.info); setNotice("Files copied into your library."); } })} onDropFiles={(folderId, files) => action(async () => { const result = await window.notelah!.importDroppedNotes(folderId, files); stateRef.current = result.state; setState(result.state); setInfo(result.info); setNotice("Files copied into your library."); })} onOpenFile={(id) => action(async () => { await window.notelah!.openNoteFile(id); })} /> : view === "profile" ? <>
           <div className="profile-heading"><div className="profile-avatar">{initials}</div><button className="button secondary" onClick={() => setProfileOpen(true)}><Pencil size={14} />Edit profile</button></div>
           <h1 className="profile-name">{state.profile.name || "Your profile"}<span className="heading-period">.</span></h1>{state.profile.role && <p className="profile-role">{state.profile.role}</p>}{state.profile.bio && <p className="profile-bio">{state.profile.bio}</p>}
           <div className="profile-stats"><div><strong>{completedAll.length}</strong><span>Tasks completed</span></div><div><strong>{activeDays}</strong><span>Active days</span></div><div><strong>{thisMonth}</strong><span>This month</span></div></div>

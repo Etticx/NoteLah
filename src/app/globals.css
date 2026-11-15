@@ -343,3 +343,14 @@ h2 { font-size: 14px; font-weight: 600; letter-spacing: -.2px; }
 .capture { display: flex; align-items: center; gap: 10px; height: 100vh; padding: 0 18px; color: var(--muted); background: var(--paper); border: 1px solid var(--line); border-radius: 10px; }
 .capture input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 15px; }
 .capture-error { color: var(--danger); font-size: 12px; }
+.calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
+.calendar-weekday { padding: 8px; font-size: 10px; color: var(--muted); border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.calendar-day { min-height: 96px; min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: 3px; padding: 7px; text-align: left; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.calendar-day:hover { background: var(--hover); }
+.calendar-day strong { font-size: 12px; font-weight: 500; color: var(--secondary); font-variant-numeric: tabular-nums; }
+.calendar-day.today strong { color: var(--green); }
+.calendar-day.outside { opacity: .45; }
+.calendar-day span { font-size: 10px; padding: 2px 5px; border-radius: 4px; background: var(--green-soft); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.calendar-day span.done { color: var(--muted); text-decoration: line-through; background: transparent; }
+.calendar-day small { font-size: 9px; color: var(--muted); }
+@media (max-width: 650px) { .calendar-day { min-height: 56px; padding: 4px; } .calendar-day span { display: none; } .calendar-day small { display: none; } }
