@@ -243,3 +243,16 @@ test("rebuilding an old search index cannot change the profile, tasks, notes, or
     assert.deepEqual(await fs.readFile(f.store.databasePath), sourceBytes);
   } finally { await f.cleanup(); }
 });
+
+test("evaluation metrics count Recall@k per relevant label and reciprocal rank of the first hit", async () => {
+  const { mean, recallAtK, reciprocalRank } = await import("../electron/evaluation");
+  const ranked = ["a:x", "b:y", "a:x", "c:z"];
+  assert.equal(recallAtK(ranked, ["b:y"], 1), 0);
+  assert.equal(recallAtK(ranked, ["b:y"], 2), 1);
+  assert.equal(recallAtK(ranked, ["b:y", "c:z"], 3), 0.5);
+  assert.equal(recallAtK(ranked, ["b:y", "c:z"], 4), 1);
+  assert.throws(() => recallAtK(ranked, [], 3));
+  assert.equal(reciprocalRank(ranked, ["c:z"]), 0.25);
+  assert.equal(reciprocalRank(ranked, ["missing"]), 0);
+  assert.equal(mean([1, 0, 0.5]), 0.5); assert.equal(mean([]), 0);
+});
