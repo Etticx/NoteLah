@@ -150,3 +150,22 @@ test("a version-two database upgrades to version three and keeps reminders and r
     again.close();
   } finally { store.close(); await cleanup(directory); }
 });
+
+test("completing a repeating task schedules the next copy once, with its reminder moved too", async () => {
+  const { nextOccurrence, toggleTask } = await import("../src/lib/model");
+  const { shiftMonth } = await import("../src/lib/dates");
+  assert.equal(shiftMonth("2026-01-31", 1), "2026-02-28");
+  assert.equal(shiftMonth("2024-01-31", 1), "2024-02-29");
+  assert.equal(shiftMonth("2026-12-15", 1), "2027-01-15");
+  const weekly = { ...createTask("Gym", "2026-10-12"), repeat: "weekly" as const, remindAt: "2026-10-12T01:00:00.000Z" };
+  assert.equal(nextOccurrence(weekly)?.plannedDate, "2026-10-19");
+  assert.equal(nextOccurrence(weekly)?.remindAt, "2026-10-19T01:00:00.000Z");
+  assert.equal(nextOccurrence({ ...weekly, plannedDate: null }), null);
+  assert.equal(nextOccurrence({ ...weekly, repeat: null }), null);
+  const done = toggleTask([weekly], weekly.id, "2026-10-12T02:00:00.000Z");
+  assert.equal(done.length, 2); assert.equal(done[1].completedAt, null); assert.equal(done[1].repeat, "weekly");
+  const reopened = toggleTask(done, weekly.id);
+  assert.equal(reopened.length, 2); assert.equal(reopened[0].completedAt, null);
+  assert.equal(toggleTask(reopened, weekly.id).length, 2, "Re-completing must not add a duplicate");
+  assert.equal(toggleTask([createTask("Once", "2026-10-12")], "missing").length, 1);
+});

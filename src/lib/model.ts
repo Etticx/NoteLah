@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ChatModels, RagReply, RagRequest, RagStatus } from "./rag-types";
+import { shiftDay, shiftMonth } from "./dates";
 import type { AgentRequest, AgentReply, AgentReceipt } from "./agent-types";
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
@@ -99,6 +100,26 @@ export function createNote(title: string, body: string, folderId: string | null)
 export function createTask(title: string, plannedDate: string | null, note = ""): Task {
   const now = new Date().toISOString();
   return taskSchema.parse({ id: crypto.randomUUID(), title, note, plannedDate, completedAt: null, remindAt: null, repeat: null, createdAt: now, updatedAt: now });
+}
+
+/** The next copy of a repeating task, due one period after its planned date. */
+export function nextOccurrence(task: Task): Task | null {
+  if (!task.repeat || !task.plannedDate) return null;
+  const next = task.repeat === "daily" ? shiftDay(task.plannedDate, 1) : task.repeat === "weekly" ? shiftDay(task.plannedDate, 7) : shiftMonth(task.plannedDate, 1);
+  const days = Math.round((Date.parse(`${next}T12:00:00Z`) - Date.parse(`${task.plannedDate}T12:00:00Z`)) / 86400000);
+  const remindAt = task.remindAt ? new Date(Date.parse(task.remindAt) + days * 86400000).toISOString() : null;
+  return { ...createTask(task.title, next, task.note), remindAt, repeat: task.repeat };
+}
+
+/** Complete or reopen a task; completing a repeating task schedules its next copy once. */
+export function toggleTask(tasks: Task[], id: string, now = new Date().toISOString()): Task[] {
+  const task = tasks.find((item) => item.id === id);
+  if (!task) return tasks;
+  const updated = tasks.map((item) => item.id === id ? { ...item, completedAt: item.completedAt ? null : now, updatedAt: now } : item);
+  const next = task.completedAt ? null : nextOccurrence(task);
+  // shortcut: duplicate check is by title and date, so reopening and re-completing never adds a second copy.
+  if (!next || tasks.some((item) => item.title === next.title && item.plannedDate === next.plannedDate && item.id !== id)) return updated;
+  return [...updated, next];
 }
 
 export function exportBundle(state: WorkspaceState): ExportBundle {
