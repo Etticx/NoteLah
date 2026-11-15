@@ -1,10 +1,10 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, Notification, protocol, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, Notification, protocol, safeStorage, shell, Tray } from "electron";
 import { z } from "zod";
 import { mkdirSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
-import { DatabaseStore, atomicWrite } from "./database";
+import { DatabaseStore, atomicWrite, type Cipher } from "./database";
 import { MAX_BACKUP_BYTES, tasksCSV, type RestorePreview, type StorageInfo } from "../src/lib/model";
 import type { FileContents } from "./library";
 import { localDate } from "../src/lib/dates";
@@ -61,7 +61,7 @@ function notify(title: string, body: string) {
 }
 
 function info(): StorageInfo {
-  return { mode: "desktop", location: store.databasePath, backupFolder: store.backupFolder, lastBackup: store.lastBackup, backupError: store.backupError, filesLocation: store.library.directory, filesBytes: store.filesBytes };
+  return { mode: "desktop", location: store.databasePath, backupFolder: store.backupFolder, lastBackup: store.lastBackup, backupError: store.backupError, filesLocation: store.library.directory, filesBytes: store.filesBytes, encryptionAvailable: store.encryptionAvailable };
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -69,7 +69,9 @@ else {
   app.on("second-instance", showWindow);
   app.whenReady().then(async () => {
     try {
-      store = new DatabaseStore(testDirectory ?? path.join(app.getPath("appData"), "NoteLah"));
+      // shortcut: base64 because safeStorage takes strings; switch to a buffer API if Electron adds one.
+      const cipher: Cipher | undefined = safeStorage.isEncryptionAvailable() ? { encrypt: (bytes) => safeStorage.encryptString(bytes.toString("base64")), decrypt: (bytes) => Buffer.from(safeStorage.decryptString(bytes), "base64") } : undefined;
+      store = new DatabaseStore(testDirectory ?? path.join(app.getPath("appData"), "NoteLah"), cipher);
       const wasm = app.isPackaged ? path.join(process.resourcesPath, "sql-wasm.wasm") : path.join(app.getAppPath(), "node_modules/sql.js/dist/sql-wasm.wasm");
       await store.initialize(wasm);
       rag = new RagService(store);
@@ -117,7 +119,12 @@ else {
         return note;
       });
       handle("workspace:load", async () => ({ state: store.load(), info: info() }));
-      handle("workspace:save", async (state) => { await store.save(state as Parameters<typeof store.save>[0]); return info(); });
+      handle("workspace:save", async (state) => {
+        const encrypted = store.load().settings.encryptAtRest;
+        await store.save(state as Parameters<typeof store.save>[0]);
+        if (store.load().settings.encryptAtRest !== encrypted) await rag.reseal();
+        return info();
+      });
       handle("notes:import", async (argument) => {
         const folderId = z.string().uuid().nullable().parse(argument);
         const result = await dialog.showOpenDialog(window!, { title: "Import into Notes", properties: ["openFile", "multiSelections"], filters: [{ name: "Notes and documents", extensions: ["txt", "md", "pdf"] }] });

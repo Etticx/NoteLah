@@ -55,7 +55,7 @@ export type NoteFolder = z.infer<typeof folderSchema>;
 export type NoteFile = NonNullable<Note["file"]>;
 export type WorkspaceState = z.infer<typeof workspaceSchema>;
 export type ExportBundle = z.infer<typeof exportSchema>;
-export type StorageInfo = { mode: "desktop" | "browser"; location: string; backupFolder: string | null; lastBackup: string | null; backupError?: string | null; filesLocation?: string; filesBytes?: number };
+export type StorageInfo = { mode: "desktop" | "browser"; location: string; backupFolder: string | null; lastBackup: string | null; backupError?: string | null; filesLocation?: string; filesBytes?: number; encryptionAvailable?: boolean };
 export type SaveResult = { canceled: boolean; path?: string };
 export type RestorePreview = { token: string; state: WorkspaceState; date: string | null; fileName: string };
 
