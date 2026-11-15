@@ -15,7 +15,7 @@ This document describes the current official NoteLah desktop implementation. Mod
 
 ## Access, backups, and deletion
 
-Local storage and exports are not encrypted by NoteLah. Other software or people with sufficient access to your Windows account, device, backups, or synchronized folders may be able to read them. Use device security appropriate to your information.
+By default, local storage and exports are not encrypted by NoteLah. **Settings → Encrypt data on this laptop** (off by default) encrypts the database, the search index, and automatic and recovery backups with your Windows account through Electron `safeStorage` (Windows DPAPI). Imported files, manual backups, and JSON/CSV exports stay unencrypted so they can be restored elsewhere. Encrypted data opens only for the same Windows account; if that account is lost, only a manual backup can restore your work. Encryption does not protect against software running as your account. Other software or people with sufficient access to your Windows account, device, backups, or synchronized folders may be able to read them. Use device security appropriate to your information.
 
 Settings provides backup and export controls. Complete backups can contain your profile, tasks, notes, and original imported files. Store them privately. Do not attach them to public issues.
 

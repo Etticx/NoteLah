@@ -208,7 +208,7 @@ Historical hardware check: Ryzen 5 5600H, GTX 1650 with 4 GB VRAM, 24 GB install
 - Cap retrieved passages and tool iterations. Storing chat history does not require sending the entire archive to every model request.
 - For scale intuition only: 10,000 chunks x 768 dimensions x 4 bytes is 30,720,000 bytes (about 29.3 MiB) for raw Float32 vectors. Text, database overhead, metadata, in-memory copies, model files, and runtime memory are additional. This is a calculation, not a measured NoteLah index or a promised supported collection size.
 - Authoritative records belong in backups. The derived search cache can be rebuilt. Record indexing configuration in a backup or settings record so restore can trigger a compatible rebuild.
-- Local storage is not a claim of encryption. The current app has no application-level database encryption.
+- Local storage is not a claim of encryption. Optional encryption at rest (Settings) seals the database, search index, and automatic backups with Windows DPAPI via Electron `safeStorage`; imported files, manual backups, and exports remain plain.
 
 ## 7. How we will learn while building
 

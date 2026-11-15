@@ -41,7 +41,7 @@ The applied card shows an action receipt and offers Undo for 30 minutes in the c
 - Retrieved passages, task notes, titles, and previous conversation are explicitly marked as untrusted data. The system prompt tells the model not to follow embedded instructions. This reduces prompt-injection risk but cannot prove model compliance. Structural permission checks and approval-before-write remain necessary even if the model is misled.
 - Session preferences are instructions to the model, not hard scheduling constraints enforced by a parser. The overall numeric time budget is enforced in code. No persistent saved preference or vector memory of chat messages is implemented.
 - Estimates, suggested tasks, task selection, assumptions, and reasons may be poor or unsupported. Consulted passages are shown for inspection, not represented as semantic proof of each recommendation. Suggested new tasks are not automatically saved. No verified extraction of event requirements is claimed.
-- Safety tests use deterministic model fixtures and isolated databases. They verify enforcement, not universal model reasoning or injection resistance. Live QA should also use synthetic data, never the personal workspace.
+- Safety tests use deterministic model fixtures and isolated databases. They verify enforcement, not universal model reasoning or injection resistance. Adversarial tests put an instruction inside a note and script the model to obey it: the note text stays in a user message as `untrustedData` (never the system prompt), invented tools, completed or unseen task IDs, and a second search are rejected, the database bytes stay unchanged, and drafted tasks still need approval. Live QA should also use synthetic data, never the personal workspace.
 
 ## Validation
 

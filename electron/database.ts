@@ -14,6 +14,16 @@ export async function atomicWrite(destination: string, bytes: string | Uint8Arra
   await fs.rename(temporary, destination);
 }
 
+/** Encrypts whole files; main.ts supplies one backed by the Windows account (Electron safeStorage). */
+export type Cipher = { encrypt(bytes: Buffer): Buffer; decrypt(bytes: Buffer): Buffer };
+const SEALED = Buffer.from("NOTELAH-SEALED-1:");
+export const isSealed = (bytes: Uint8Array) => Buffer.from(bytes.subarray(0, SEALED.length)).equals(SEALED);
+export function unseal(bytes: Uint8Array, cipher?: Cipher): Uint8Array {
+  if (!isSealed(bytes)) return bytes;
+  if (!cipher) throw new Error("This NoteLah data is encrypted and can only be opened by the Windows account that encrypted it.");
+  return cipher.decrypt(Buffer.from(bytes.subarray(SEALED.length)));
+}
+
 function value(db: Database, key: string): unknown {
   const statement = db.prepare("SELECT value FROM metadata WHERE key = ?");
   try {
@@ -27,18 +37,18 @@ export function readDatabase(db: Database): WorkspaceState {
   const check = db.exec("PRAGMA quick_check");
   if (check[0]?.values[0]?.[0] !== "ok") throw new Error("This SQLite backup is damaged.");
   const version = db.exec("PRAGMA user_version")[0]?.values[0]?.[0];
-  if (version !== 1 && version !== 2) throw new Error("This isn't a supported NoteLah SQLite backup.");
+  if (version !== 1 && version !== 2 && version !== 3) throw new Error("This isn't a supported NoteLah SQLite backup.");
   const tasks: unknown[] = [];
   const statement = db.prepare("SELECT * FROM tasks ORDER BY created_at ASC");
   try {
     while (statement.step()) {
       const row = statement.getAsObject();
-      tasks.push({ id: row.id, title: row.title, note: row.note, plannedDate: row.planned_date, completedAt: row.completed_at, createdAt: row.created_at, updatedAt: row.updated_at });
+      tasks.push({ id: row.id, title: row.title, note: row.note, plannedDate: row.planned_date, completedAt: row.completed_at, remindAt: row.remind_at ?? null, repeat: row.repeat ?? null, createdAt: row.created_at, updatedAt: row.updated_at });
     }
   } finally { statement.free(); }
   const folders: unknown[] = [];
   const notes: unknown[] = [];
-  if (version === 2) {
+  if (version !== 1) {
     const folderRows = db.prepare("SELECT * FROM folders ORDER BY rowid");
     try { while (folderRows.step()) { const row = folderRows.getAsObject(); folders.push({ id: row.id, name: row.name, createdAt: row.created_at, updatedAt: row.updated_at }); } } finally { folderRows.free(); }
     const noteRows = db.prepare("SELECT * FROM notes ORDER BY rowid");
@@ -57,9 +67,17 @@ export class DatabaseStore {
   backupError: string | null = null;
   readonly library: FileLibrary;
 
-  constructor(readonly directory: string) { this.automaticFolder = path.join(directory, "backups"); this.library = new FileLibrary(path.join(directory, "files")); }
+  constructor(readonly directory: string, private readonly cipher?: Cipher) { this.automaticFolder = path.join(directory, "backups"); this.library = new FileLibrary(path.join(directory, "files")); }
   get databasePath() { return path.join(this.directory, "notelah.sqlite"); }
   get backupFolder() { return this.automaticFolder; }
+  get encryptionAvailable() { return !!this.cipher; }
+  /** Bytes as written to disk: sealed when encryption at rest is on. */
+  toDisk(bytes: Uint8Array, encrypt = this.state?.settings.encryptAtRest ?? false): Uint8Array {
+    if (!encrypt) return bytes;
+    if (!this.cipher) throw new Error("Encryption isn't available on this computer. Turn off encryption in Settings.");
+    return Buffer.concat([SEALED, this.cipher.encrypt(Buffer.from(bytes))]);
+  }
+  fromDisk(bytes: Uint8Array): Uint8Array { return unseal(bytes, this.cipher); }
   get filesBytes() { return [...new Map(this.state.notes.filter((note) => note.file).map((note) => [fileKey(note.file!), note.file!.size])).values()].reduce((total, size) => total + size, 0); }
 
   async initialize(wasmPath: string) {
@@ -69,18 +87,19 @@ export class DatabaseStore {
     try {
       const saved = await fs.readFile(this.databasePath);
       databaseFound = true;
-      this.db = new this.SQL.Database(saved);
+      this.db = new this.SQL.Database(this.fromDisk(saved));
       this.state = readDatabase(this.db);
-      if (this.db.exec("PRAGMA user_version")[0].values[0][0] === 1) {
-        await atomicWrite(path.join(this.directory, "backups", `NoteLah-before-notes-upgrade-${Date.now()}.sqlite`), this.db.export());
-        this.createLibraryTables();
+      const version = this.db.exec("PRAGMA user_version")[0].values[0][0];
+      if (version !== 3) {
+        await atomicWrite(path.join(this.directory, "backups", `NoteLah-before-${version === 1 ? "notes-" : ""}upgrade-${Date.now()}.sqlite`), this.toDisk(this.db.export(), this.state.settings.encryptAtRest));
+        this.migrate();
         await this.commit(this.state);
       }
     } catch (error) {
       if (databaseFound || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       this.db = new this.SQL.Database();
       this.db.run("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL, planned_date TEXT, completed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE INDEX tasks_planned_date ON tasks(planned_date); CREATE INDEX tasks_completed_at ON tasks(completed_at); CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL); PRAGMA user_version = 1;");
-      this.createLibraryTables();
+      this.migrate();
       await this.save(emptyWorkspace());
     }
     try {
@@ -94,8 +113,10 @@ export class DatabaseStore {
 
   load(): WorkspaceState { return structuredClone(this.state); }
 
-  private createLibraryTables() {
-    this.db.run("CREATE TABLE IF NOT EXISTS folders (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, folder_id TEXT, file_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE INDEX IF NOT EXISTS notes_folder ON notes(folder_id); PRAGMA user_version = 2;");
+  private migrate() {
+    if (this.db.exec("PRAGMA user_version")[0].values[0][0] === 1) this.db.run("CREATE TABLE IF NOT EXISTS folders (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, folder_id TEXT, file_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE INDEX IF NOT EXISTS notes_folder ON notes(folder_id); PRAGMA user_version = 2;");
+    // Version 3 adds reminders and repeating tasks; new columns go last to match INSERT order.
+    if (this.db.exec("PRAGMA user_version")[0].values[0][0] === 2) this.db.run("ALTER TABLE tasks ADD COLUMN remind_at TEXT; ALTER TABLE tasks ADD COLUMN repeat TEXT; PRAGMA user_version = 3;");
   }
 
   async save(input: WorkspaceState) {
@@ -112,8 +133,8 @@ export class DatabaseStore {
     this.db.run("BEGIN TRANSACTION");
     try {
       this.db.run("DELETE FROM tasks");
-      const insert = this.db.prepare("INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?, ?)");
-      try { for (const task of next.tasks) insert.run([task.id, task.title, task.note, task.plannedDate, task.completedAt, task.createdAt, task.updatedAt]); } finally { insert.free(); }
+      const insert = this.db.prepare("INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      try { for (const task of next.tasks) insert.run([task.id, task.title, task.note, task.plannedDate, task.completedAt, task.createdAt, task.updatedAt, task.remindAt, task.repeat]); } finally { insert.free(); }
       this.db.run("DELETE FROM notes; DELETE FROM folders;");
       const folderInsert = this.db.prepare("INSERT INTO folders VALUES (?, ?, ?, ?)");
       try { for (const folder of next.folders) folderInsert.run([folder.id, folder.name, folder.createdAt, folder.updatedAt]); } finally { folderInsert.free(); }
@@ -122,12 +143,13 @@ export class DatabaseStore {
       this.db.run("INSERT OR REPLACE INTO metadata VALUES (?, ?)", ["profile", JSON.stringify(next.profile)]);
       this.db.run("INSERT OR REPLACE INTO metadata VALUES (?, ?)", ["settings", JSON.stringify(next.settings)]);
       this.db.run("COMMIT");
-      await atomicWrite(this.databasePath, this.db.export());
+      await atomicWrite(this.databasePath, this.toDisk(this.db.export(), next.settings.encryptAtRest));
       this.state = next;
     } catch (error) {
       this.db.close(); this.db = new this.SQL.Database(previous);
       throw error;
     }
+    if (next.settings.encryptAtRest && !oldState?.settings.encryptAtRest) await this.sealBackups().catch((error: Error) => { this.backupError = `Your work is saved and encrypted, but older automatic backups couldn't be encrypted. ${error.message}`; });
     await this.attemptAutoBackup();
     const retained = new Set(next.notes.filter((note) => note.file).map((note) => fileKey(note.file!)));
     const removed = new Map(oldState?.notes.filter((note) => note.file && !retained.has(fileKey(note.file))).map((note) => [fileKey(note.file!), note.file!]) ?? []);
@@ -140,7 +162,7 @@ export class DatabaseStore {
   }
 
   async decodeBackup(bytes: Uint8Array): Promise<{ state: WorkspaceState; files: FileContents }> {
-    const database = new this.SQL.Database(bytes);
+    const database = new this.SQL.Database(this.fromDisk(bytes));
     try {
       const state = readDatabase(database);
       const files: FileContents = new Map();
@@ -202,7 +224,8 @@ export class DatabaseStore {
     return JSON.stringify({ ...exportBundle(this.state), fileData }, null, 2);
   }
 
-  async backup(destination: string) {
+  /** Manual backups stay unencrypted so they can be restored on another computer. */
+  async backup(destination: string, encrypt = false) {
     if (path.resolve(destination).toLowerCase() === path.resolve(this.databasePath).toLowerCase()) throw new Error("Choose a different file from your active database.");
     if (path.resolve(destination).toLowerCase().startsWith(path.resolve(this.library.directory).toLowerCase() + path.sep)) throw new Error("Choose a backup location outside the imported files folder.");
     const snapshot = new this.SQL.Database(this.db.export());
@@ -212,14 +235,14 @@ export class DatabaseStore {
       try { for (const note of this.state.notes) if (note.file) insert.run([fileKey(note.file), await this.library.read(note.file)]); } finally { insert.free(); }
       const bytes = snapshot.export();
       if (bytes.length > MAX_BACKUP_BYTES) throw new Error("The complete backup exceeds 100 MB. Reduce the library size before backing up.");
-      await atomicWrite(destination, bytes);
+      await atomicWrite(destination, this.toDisk(bytes, encrypt));
     } finally { snapshot.close(); }
     this.lastBackup = new Date().toISOString();
   }
 
   async backupBeforeRestore() {
     const suffix = new Date().toISOString().replaceAll(/[:.]/g, "-");
-    await this.backup(path.join(this.automaticFolder, `NoteLah-before-restore-${suffix}.sqlite`));
+    await this.backup(path.join(this.automaticFolder, `NoteLah-before-restore-${suffix}.sqlite`), this.state.settings.encryptAtRest);
   }
 
   async chooseFolder(folder: string) {
@@ -246,10 +269,18 @@ export class DatabaseStore {
     if (!this.state?.settings.automaticBackups) return;
     const today = localDate();
     if (today === this.lastAutomaticDay) return;
-    await this.backup(path.join(this.automaticFolder, `NoteLah-auto-${today}.sqlite`));
+    await this.backup(path.join(this.automaticFolder, `NoteLah-auto-${today}.sqlite`), this.state.settings.encryptAtRest);
     this.lastAutomaticDay = today;
     const files = (await fs.readdir(this.automaticFolder)).filter((name) => /^NoteLah-auto-\d{4}-\d{2}-\d{2}\.sqlite$/.test(name)).sort();
     for (const name of files.slice(0, -7)) await fs.unlink(path.join(this.automaticFolder, name));
+  }
+
+  /** Encrypts the automatic and recovery copies already in the backup folder when encryption is turned on. */
+  private async sealBackups() {
+    for (const name of (await fs.readdir(this.automaticFolder)).filter((file) => /^NoteLah-.*\.sqlite$/.test(file))) {
+      const file = path.join(this.automaticFolder, name), bytes = await fs.readFile(file);
+      if (!isSealed(bytes)) await atomicWrite(file, this.toDisk(bytes, true));
+    }
   }
 
   private async attemptAutoBackup() {

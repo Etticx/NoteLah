@@ -21,10 +21,13 @@ Open `outputs/NoteLah-0.1.0.exe`. A build copy also lives in `release/`. This is
 To pin NoteLah to the Windows taskbar, keep the portable `.exe` in a permanent folder, open it, then right-click its taskbar icon and choose **Pin to taskbar**. If you pinned an older build and Windows says the executable is missing, unpin that shortcut and pin again after opening the updated build. Moving or renaming the portable `.exe` also requires pinning again.
 
 - **Today:** add tasks, keep notes, choose dates, complete work, and bring unfinished tasks forward.
+- **Quick add:** press **Ctrl+Shift+Space** anywhere in Windows to add a task to Today without opening NoteLah. Closing the window keeps NoteLah in the tray so quick add and reminders keep working; choose **Quit** from the tray icon to close it.
+- **Reminders and repeats:** in a task's editor, set a reminder time for a Windows notification, or repeat it every day, week, or month. Completing a repeating task schedules the next one. Reminders show only while NoteLah is running.
+- **Calendar:** a month view of planned and finished tasks; choose a day to open it.
 - **Later:** capture ideas without choosing a date, then schedule them when ready.
 - **Notes:** create folders and written notes, import `.txt`, `.md`, and PDF files, search the library, and move notes between folders. Text imports have a read-only text preview; PDFs open in NoteLah’s built-in viewer. Chat extracts PDF text with page references for local AI search.
 - **My profile:** edit your name and bio, see completed work, and click a day in the green activity grid to revisit it.
-- **Settings:** choose the start of the week, manage backups, restore, and export.
+- **Settings:** choose the start of the week, manage backups, restore, export, and optionally encrypt data on this laptop (see [privacy and storage](PRIVACY.md)).
 
 Written notes and folder information are stored in `%APPDATA%\NoteLah\notelah.sqlite`. Imported originals are copied into `%APPDATA%\NoteLah\files` using content-based filenames, so moving your source files does not break the library. Settings shows the exact folder and imported-file usage. The first upgrade saves a recovery copy of the old database before adding Notes.
 

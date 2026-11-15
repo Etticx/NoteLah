@@ -124,3 +124,97 @@ test("daily backup retention keeps seven snapshots and preserves recovery copies
     reopened.close();
   } finally { store.close(); await cleanup(directory); }
 });
+
+test("a version-two database upgrades to version three and keeps reminders and repeats", async () => {
+  const { store, directory } = await temporaryStore();
+  try {
+    const task = createTask("Weekly review", "2026-10-12");
+    await store.save({ ...emptyWorkspace(), tasks: [task] });
+    store.close();
+    const initSqlJs = (await import("sql.js")).default;
+    const SQL = await initSqlJs({ locateFile: () => wasm });
+    // Rebuild the file as a version-two database without the new columns.
+    const legacy = new SQL.Database(await fs.readFile(path.join(directory, "notelah.sqlite")));
+    legacy.run("CREATE TABLE old AS SELECT id, title, note, planned_date, completed_at, created_at, updated_at FROM tasks; DROP TABLE tasks; ALTER TABLE old RENAME TO tasks; PRAGMA user_version = 2;");
+    await fs.writeFile(path.join(directory, "notelah.sqlite"), legacy.export()); legacy.close();
+    const reopened = new DatabaseStore(directory);
+    await reopened.initialize(wasm);
+    assert.deepEqual(reopened.load().tasks, [task]);
+    assert.ok((await fs.readdir(reopened.backupFolder)).some((name) => name.startsWith("NoteLah-before-upgrade-")));
+    const repeating = { ...task, remindAt: "2026-10-12T09:00:00.000Z", repeat: "weekly" as const };
+    await reopened.save({ ...reopened.load(), tasks: [repeating] });
+    reopened.close();
+    const again = new DatabaseStore(directory);
+    await again.initialize(wasm);
+    assert.deepEqual(again.load().tasks, [repeating]);
+    again.close();
+  } finally { store.close(); await cleanup(directory); }
+});
+
+test("completing a repeating task schedules the next copy once, with its reminder moved too", async () => {
+  const { nextOccurrence, toggleTask } = await import("../src/lib/model");
+  const { shiftMonth } = await import("../src/lib/dates");
+  assert.equal(shiftMonth("2026-01-31", 1), "2026-02-28");
+  assert.equal(shiftMonth("2024-01-31", 1), "2024-02-29");
+  assert.equal(shiftMonth("2026-12-15", 1), "2027-01-15");
+  const weekly = { ...createTask("Gym", "2026-10-12"), repeat: "weekly" as const, remindAt: "2026-10-12T01:00:00.000Z" };
+  assert.equal(nextOccurrence(weekly)?.plannedDate, "2026-10-19");
+  assert.equal(nextOccurrence(weekly)?.remindAt, "2026-10-19T01:00:00.000Z");
+  assert.equal(nextOccurrence({ ...weekly, plannedDate: null }), null);
+  assert.equal(nextOccurrence({ ...weekly, repeat: null }), null);
+  const done = toggleTask([weekly], weekly.id, "2026-10-12T02:00:00.000Z");
+  assert.equal(done.length, 2); assert.equal(done[1].completedAt, null); assert.equal(done[1].repeat, "weekly");
+  const reopened = toggleTask(done, weekly.id);
+  assert.equal(reopened.length, 2); assert.equal(reopened[0].completedAt, null);
+  assert.equal(toggleTask(reopened, weekly.id).length, 2, "Re-completing must not add a duplicate");
+  assert.equal(toggleTask([createTask("Once", "2026-10-12")], "missing").length, 1);
+});
+
+test("reminders fire once when due, skip finished or long-missed tasks, and fire again after rescheduling", async () => {
+  const { dueReminders } = await import("../electron/reminders");
+  const now = Date.parse("2026-10-12T09:00:00.000Z"), shown = new Set<string>();
+  const due = { ...createTask("Call the clinic", "2026-10-12"), remindAt: "2026-10-12T08:59:00.000Z" };
+  const later = { ...createTask("Later", "2026-10-12"), remindAt: "2026-10-12T10:00:00.000Z" };
+  const finished = { ...due, id: crypto.randomUUID(), completedAt: "2026-10-12T08:00:00.000Z" };
+  const stale = { ...due, id: crypto.randomUUID(), remindAt: "2026-10-10T08:00:00.000Z" };
+  assert.deepEqual(dueReminders([due, later, finished, stale], now, shown).map((task) => task.id), [due.id]);
+  assert.deepEqual(dueReminders([due], now + 30000, shown), [], "Each reminder is shown once");
+  const moved = { ...due, remindAt: "2026-10-12T09:30:00.000Z" };
+  assert.deepEqual(dueReminders([moved], Date.parse("2026-10-12T09:30:00.000Z"), shown).map((task) => task.id), [due.id]);
+});
+
+test("encryption at rest seals the database and automatic backups, keeps manual backups portable, and can be turned off", async () => {
+  const { isSealed } = await import("../electron/database");
+  // A stand-in for the Windows-account cipher: reversible, and hides the plain text.
+  const cipher = { encrypt: (bytes: Buffer) => Buffer.from(bytes.map((byte) => byte ^ 0x5a)), decrypt: (bytes: Buffer) => Buffer.from(bytes.map((byte) => byte ^ 0x5a)) };
+  const directory = path.resolve("work", `test-data-${crypto.randomUUID()}`);
+  const store = new DatabaseStore(directory, cipher);
+  try {
+    await store.initialize(wasm);
+    const plainAuto = (await fs.readdir(store.backupFolder)).find((name) => name.startsWith("NoteLah-auto-"))!;
+    assert.ok(!isSealed(await fs.readFile(path.join(store.backupFolder, plainAuto))));
+    const state = { ...emptyWorkspace(), tasks: [createTask("Secret dentist appointment", "2026-10-12")] };
+    state.settings.encryptAtRest = true;
+    await store.save(state);
+    const disk = await fs.readFile(store.databasePath);
+    assert.ok(isSealed(disk)); assert.ok(!disk.toString("latin1").includes("Secret dentist"));
+    assert.ok(isSealed(await fs.readFile(path.join(store.backupFolder, plainAuto))), "Older automatic backups are encrypted when the setting is turned on");
+    assert.deepEqual(await store.readBackup(await fs.readFile(path.join(store.backupFolder, plainAuto))), emptyWorkspace());
+    await store.backup(path.join(directory, "manual.sqlite"));
+    assert.ok(!isSealed(await fs.readFile(path.join(directory, "manual.sqlite"))), "Manual backups stay portable");
+    store.close();
+    const reopened = new DatabaseStore(directory, cipher);
+    await reopened.initialize(wasm);
+    assert.deepEqual(reopened.load(), state);
+    await reopened.save({ ...state, settings: { ...state.settings, encryptAtRest: false } });
+    assert.ok(!isSealed(await fs.readFile(reopened.databasePath)));
+    await reopened.save(state);
+    reopened.close();
+    await assert.rejects(() => new DatabaseStore(directory).initialize(wasm), /encrypted/);
+    const withoutCipher = new DatabaseStore(path.resolve("work", `test-data-${crypto.randomUUID()}`));
+    await withoutCipher.initialize(wasm);
+    await assert.rejects(() => withoutCipher.save(state), /isn't available/);
+    assert.ok(!isSealed(await fs.readFile(withoutCipher.databasePath)), "A failed encrypted save leaves the old file");
+    withoutCipher.close(); await cleanup(withoutCipher.directory);
+  } finally { store.close(); await cleanup(directory); }
+});

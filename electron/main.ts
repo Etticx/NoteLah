@@ -1,16 +1,17 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, Notification, protocol, safeStorage, shell, Tray } from "electron";
 import { z } from "zod";
 import { mkdirSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
-import { DatabaseStore, atomicWrite } from "./database";
+import { DatabaseStore, atomicWrite, type Cipher } from "./database";
 import { MAX_BACKUP_BYTES, tasksCSV, type RestorePreview, type StorageInfo } from "../src/lib/model";
 import type { FileContents } from "./library";
 import { localDate } from "../src/lib/dates";
 import { RagService, ragRequestSchema } from "./rag";
 import { PdfViewer } from "./pdf-viewer";
 import { AgentService, agentRequestSchema } from "./agent";
+import { dueReminders } from "./reminders";
 
 protocol.registerSchemesAsPrivileged([{ scheme: "notelah", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 app.setName("NoteLah");
@@ -29,6 +30,12 @@ let agent: AgentService;
 const pdfViewer = new PdfViewer();
 let dirty = false;
 let closingDialog = false;
+let quitting = false;
+let tray: Tray | null = null;
+let captureWindow: BrowserWindow | null = null;
+const captureShortcut = "CommandOrControl+Shift+Space";
+let trayHintShown = false;
+const notified = new Set<string>();
 let queue: Promise<unknown> = Promise.resolve();
 let preview: RestorePreview | null = null;
 let previewFiles: FileContents = new Map();
@@ -39,16 +46,32 @@ function serial<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
+function showWindow() { if (window?.isMinimized()) window.restore(); window?.show(); window?.focus(); }
+
+function toggleCapture() {
+  if (!captureWindow) return;
+  if (captureWindow.isVisible()) { captureWindow.hide(); return; }
+  captureWindow.center(); captureWindow.show(); captureWindow.focus();
+}
+
+function notify(title: string, body: string) {
+  if (!Notification.isSupported()) return;
+  const notification = new Notification({ title, body, icon: path.join(app.getAppPath(), "assets/icon.png") });
+  notification.on("click", showWindow); notification.show();
+}
+
 function info(): StorageInfo {
-  return { mode: "desktop", location: store.databasePath, backupFolder: store.backupFolder, lastBackup: store.lastBackup, backupError: store.backupError, filesLocation: store.library.directory, filesBytes: store.filesBytes };
+  return { mode: "desktop", location: store.databasePath, backupFolder: store.backupFolder, lastBackup: store.lastBackup, backupError: store.backupError, filesLocation: store.library.directory, filesBytes: store.filesBytes, encryptionAvailable: store.encryptionAvailable };
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on("second-instance", () => { if (window?.isMinimized()) window.restore(); window?.focus(); });
+  app.on("second-instance", showWindow);
   app.whenReady().then(async () => {
     try {
-      store = new DatabaseStore(testDirectory ?? path.join(app.getPath("appData"), "NoteLah"));
+      // shortcut: base64 because safeStorage takes strings; switch to a buffer API if Electron adds one.
+      const cipher: Cipher | undefined = safeStorage.isEncryptionAvailable() ? { encrypt: (bytes) => safeStorage.encryptString(bytes.toString("base64")), decrypt: (bytes) => Buffer.from(safeStorage.decryptString(bytes), "base64") } : undefined;
+      store = new DatabaseStore(testDirectory ?? path.join(app.getPath("appData"), "NoteLah"), cipher);
       const wasm = app.isPackaged ? path.join(process.resourcesPath, "sql-wasm.wasm") : path.join(app.getAppPath(), "node_modules/sql.js/dist/sql-wasm.wasm");
       await store.initialize(wasm);
       rag = new RagService(store);
@@ -96,7 +119,12 @@ else {
         return note;
       });
       handle("workspace:load", async () => ({ state: store.load(), info: info() }));
-      handle("workspace:save", async (state) => { await store.save(state as Parameters<typeof store.save>[0]); return info(); });
+      handle("workspace:save", async (state) => {
+        const encrypted = store.load().settings.encryptAtRest;
+        await store.save(state as Parameters<typeof store.save>[0]);
+        if (store.load().settings.encryptAtRest !== encrypted) await rag.reseal();
+        return info();
+      });
       handle("notes:import", async (argument) => {
         const folderId = z.string().uuid().nullable().parse(argument);
         const result = await dialog.showOpenDialog(window!, { title: "Import into Notes", properties: ["openFile", "multiSelections"], filters: [{ name: "Notes and documents", extensions: ["txt", "md", "pdf"] }] });
@@ -168,12 +196,39 @@ else {
         await store.restore(preview.state, previewFiles); agent.clear(); preview = null; previewFiles = new Map();
         return { state: store.load(), info: info() };
       });
+      tray = new Tray(path.join(app.getAppPath(), "assets/icon.png"));
+      tray.setToolTip("NoteLah");
+      tray.setContextMenu(Menu.buildFromTemplate([{ label: "Open NoteLah", click: showWindow }, { label: "Quick add (Ctrl+Shift+Space)", click: toggleCapture }, { type: "separator" }, { label: "Quit NoteLah", click: () => app.quit() }]));
+      tray.on("click", showWindow);
+      captureWindow = new BrowserWindow({ width: 560, height: 64, frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: true, show: false, backgroundColor: "#ffffff", webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+      captureWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      captureWindow.webContents.on("will-navigate", (event) => event.preventDefault());
+      captureWindow.on("blur", () => captureWindow?.hide());
+      captureWindow.on("close", (event) => { if (!quitting) { event.preventDefault(); captureWindow?.hide(); } });
+      void captureWindow.loadURL("notelah://app/capture/");
+      ipcMain.handle("capture:add", (event, argument) => {
+        if (event.sender !== captureWindow?.webContents) throw new Error("Untrusted request");
+        const title = z.string().trim().min(1).max(500).parse(argument);
+        // The main window owns saving, so the task goes through its normal save path.
+        window!.webContents.send("capture:task", title);
+        captureWindow.hide();
+      });
+      ipcMain.on("capture:hide", (event) => { if (event.sender === captureWindow?.webContents) captureWindow.hide(); });
+      if (!globalShortcut.register(captureShortcut, toggleCapture)) notify("Quick add shortcut unavailable", "Another app is using Ctrl+Shift+Space. Use Quick add from the tray icon instead.");
+      // Reminders read saved tasks only; the renderer stays the single writer.
+      setInterval(() => { for (const task of dueReminders(store.load().tasks, Date.now(), notified)) notify("NoteLah reminder", task.title); }, 30_000);
       window.on("close", (event) => {
+        if (!quitting) {
+          // Closing keeps NoteLah in the tray so reminders and quick capture still work.
+          event.preventDefault(); window?.hide();
+          if (!trayHintShown) { trayHintShown = true; notify("NoteLah is still running", "Reminders stay on. Right-click the tray icon and choose Quit to close it."); }
+          return;
+        }
         if (!dirty) return;
         event.preventDefault();
         if (closingDialog) return;
         closingDialog = true;
-        dialog.showMessageBox(window!, { type: "warning", title: "Changes aren't saved yet", message: "Keep NoteLah open until your changes are saved.", buttons: ["Keep open", "Close without saving"], defaultId: 0, cancelId: 0 }).then(({ response }) => { closingDialog = false; if (response === 1) { dirty = false; window?.close(); } });
+        dialog.showMessageBox(window!, { type: "warning", title: "Changes aren't saved yet", message: "Keep NoteLah open until your changes are saved.", buttons: ["Keep open", "Close without saving"], defaultId: 0, cancelId: 0 }).then(({ response }) => { closingDialog = false; if (response === 1) { dirty = false; window?.close(); } else quitting = false; });
       });
       window.once("ready-to-show", () => window?.show());
       await window.loadURL("notelah://app/");
@@ -183,4 +238,5 @@ else {
   });
 }
 app.on("window-all-closed", () => app.quit());
-app.on("before-quit", () => { if (!dirty) { agent?.clear(); rag?.cancel(); store?.close(); } });
+app.on("will-quit", () => globalShortcut.unregisterAll());
+app.on("before-quit", () => { quitting = true; if (!dirty) { agent?.clear(); rag?.cancel(); store?.close(); } });

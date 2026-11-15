@@ -27,6 +27,13 @@ const api: DesktopAPI = {
   },
   openNoteFile: (noteId) => ipcRenderer.invoke("notes:open-file", noteId),
   openNotesFolder: () => ipcRenderer.invoke("notes:open-folder"),
+  capture: (title) => ipcRenderer.invoke("capture:add", title),
+  hideCapture: () => ipcRenderer.send("capture:hide"),
+  onCapture: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, title: string) => listener(title);
+    ipcRenderer.on("capture:task", handler);
+    return () => { ipcRenderer.removeListener("capture:task", handler); };
+  },
 };
 
 contextBridge.exposeInMainWorld("notelah", api);

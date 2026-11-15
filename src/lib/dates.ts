@@ -24,3 +24,10 @@ export function completionDay(timestamp: string): string {
 export function dayRange(end: string, count: number): string[] {
   return Array.from({ length: count }, (_, index) => shiftDay(end, index - count + 1));
 }
+
+export function shiftMonth(value: string, months: number): string {
+  const [year, month, day] = value.split("-").map(Number);
+  const last = new Date(year, month - 1 + months + 1, 0).getDate();
+  // Clamp so 31 January repeats on the last day of February, not in March.
+  return localDate(new Date(year, month - 1 + months, Math.min(day, last), 12));
+}

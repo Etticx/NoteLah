@@ -2,20 +2,21 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Circle, MessageCircle, FileText, Folder, HardDrive, Inbox, Menu, MoreHorizontal, Pencil, Plus, Search, Settings2, ShieldCheck, Sparkles, Trash2, UserRound, X } from "lucide-react";
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Bell, CalendarDays, CalendarRange, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Circle, MessageCircle, FileText, Folder, HardDrive, Inbox, Menu, MoreHorizontal, Pencil, Plus, Repeat, Search, Settings2, ShieldCheck, Sparkles, Trash2, UserRound, X } from "lucide-react";
 import Modal from "./dialog";
 import ActivityGrid from "./activity-grid";
+import Calendar from "./calendar";
 import ChatWorkspace from "./chat-workspace";
 import NotesWorkspace, { formatBytes } from "./notes-workspace";
-import { createTask, emptyWorkspace, type RestorePreview, type StorageInfo, type Task, type WorkspaceState } from "@/lib/model";
+import { createTask, emptyWorkspace, toggleTask, type RestorePreview, type StorageInfo, type Task, type WorkspaceState } from "@/lib/model";
 import { backupWorkspace, exportWorkspace, importBrowserFile, loadWorkspace, restoreBrowser, saveWorkspace } from "@/lib/storage";
 import { completionDay, friendlyDay, localDate, parseDay, shiftDay } from "@/lib/dates";
 import type { AgentReceipt } from "@/lib/agent-types";
 
-type View = "today" | "later" | "notes" | "chat" | "profile" | "settings";
+type View = "today" | "calendar" | "later" | "notes" | "chat" | "profile" | "settings";
 type Status = "loading" | "saved" | "saving" | "error";
 const navigation: { id: View; label: string; icon: typeof CalendarDays }[] = [
-  { id: "today", label: "Today", icon: CalendarDays }, { id: "later", label: "Later", icon: Inbox }, { id: "notes", label: "Notes", icon: FileText }, { id: "chat", label: "Chat", icon: MessageCircle }, { id: "profile", label: "My profile", icon: UserRound }, { id: "settings", label: "Settings", icon: Settings2 },
+  { id: "today", label: "Today", icon: CalendarDays }, { id: "calendar", label: "Calendar", icon: CalendarRange }, { id: "later", label: "Later", icon: Inbox }, { id: "notes", label: "Notes", icon: FileText }, { id: "chat", label: "Chat", icon: MessageCircle }, { id: "profile", label: "My profile", icon: UserRound }, { id: "settings", label: "Settings", icon: Settings2 },
 ];
 
 export default function Workspace() {
@@ -86,8 +87,14 @@ export default function Workspace() {
     }).catch((error: Error) => { if (currentRevision === revision.current) { statusRef.current = "error"; setStatus("error"); setError(error.message); } });
   }, []);
 
+  useEffect(() => window.notelah?.onCapture((title) => {
+    // Wait for the workspace to load and for any plan change, so a captured task is never dropped or overwritten.
+    const add = () => { if (statusRef.current === "loading" || agentMutation.current) { setTimeout(add, 500); return; } persist({ ...stateRef.current, tasks: [...stateRef.current.tasks, createTask(title, localDate())] }); setNotice(sampleRef.current ? "Added to the sample workspace, which isn't saved." : `Added to Today: ${title}`); };
+    add();
+  }), [persist]);
+
   const updateTask = (id: string, fields: Partial<Task>) => persist({ ...stateRef.current, tasks: stateRef.current.tasks.map((task) => task.id === id ? { ...task, ...fields, updatedAt: new Date().toISOString() } : task) });
-  const toggle = (task: Task) => updateTask(task.id, { completedAt: task.completedAt ? null : new Date().toISOString() });
+  const toggle = (task: Task) => persist({ ...stateRef.current, tasks: toggleTask(stateRef.current.tasks, task.id) });
   const addTask = (event: React.FormEvent) => {
     event.preventDefault();
     if (!entry.trim() || !info) return;
@@ -168,6 +175,8 @@ export default function Workspace() {
     return <div className="task-list">{items.map((task) => <div className={`task-row${done ? " is-complete" : ""}`} key={task.id}>
       <button className="task-check" role="checkbox" aria-checked={done} aria-label={`${done ? "Reopen" : "Complete"} ${task.title}`} onClick={() => toggle(task)}>{done && <Check size={13} strokeWidth={2.4} />}</button>
       <button className="task-copy" onClick={() => setEditing(task)}><span className="task-title">{task.title}</span>{task.note && <span className="task-note">{task.note.split("\n")[0]}</span>}</button>
+      {task.repeat && <Repeat className="note-indicator" size={14} aria-label={`Repeats ${task.repeat}`} />}
+      {task.remindAt && !done && <Bell className="note-indicator" size={14} aria-label={`Reminder at ${new Date(task.remindAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}`} />}
       {task.note && <FileText className="note-indicator" size={14} aria-label="Has notes" />}
       {done && task.completedAt && completionDay(task.completedAt) !== selectedDay && view === "today" && <span className="task-date">Done {friendlyDay(completionDay(task.completedAt), { day: "numeric", month: "short" })}</span>}
       <Dropdown.Root><Dropdown.Trigger className="icon-button task-menu" aria-label={`Options for ${task.title}`}><MoreHorizontal size={18} /></Dropdown.Trigger><Dropdown.Portal><Dropdown.Content className="dropdown" align="end" sideOffset={6}>
@@ -213,7 +222,7 @@ export default function Workspace() {
           </section>
           {completed.length > 0 && <section className="completed-section"><div className="section-heading"><h2><CheckCheck size={16} />Completed<span className="section-count">{completed.length}</span></h2></div><TaskList items={completed} done /></section>}
           {!state.tasks.length && info && <button className="sample-link" onClick={sampleWorkspace}>Try a sample workspace<ArrowUpRight size={12} /></button>}
-        </> : view === "notes" ? <NotesWorkspace state={state} info={info} busy={busy} onChange={(update) => persist(update(stateRef.current))} onDraftDirty={setNoteDraftDirty} onImport={(folderId) => action(async () => { const result = await window.notelah!.importNotes(folderId); if (result) { stateRef.current = result.state; setState(result.state); setInfo(result.info); setNotice("Files copied into your library."); } })} onDropFiles={(folderId, files) => action(async () => { const result = await window.notelah!.importDroppedNotes(folderId, files); stateRef.current = result.state; setState(result.state); setInfo(result.info); setNotice("Files copied into your library."); })} onOpenFile={(id) => action(async () => { await window.notelah!.openNoteFile(id); })} /> : view === "profile" ? <>
+        </> : view === "calendar" ? <Calendar tasks={state.tasks} weekStartsOn={state.settings.weekStartsOn} onDay={(day) => { go("today"); setSelectedDay(day); }} /> : view === "notes" ? <NotesWorkspace state={state} info={info} busy={busy} onChange={(update) => persist(update(stateRef.current))} onDraftDirty={setNoteDraftDirty} onImport={(folderId) => action(async () => { const result = await window.notelah!.importNotes(folderId); if (result) { stateRef.current = result.state; setState(result.state); setInfo(result.info); setNotice("Files copied into your library."); } })} onDropFiles={(folderId, files) => action(async () => { const result = await window.notelah!.importDroppedNotes(folderId, files); stateRef.current = result.state; setState(result.state); setInfo(result.info); setNotice("Files copied into your library."); })} onOpenFile={(id) => action(async () => { await window.notelah!.openNoteFile(id); })} /> : view === "profile" ? <>
           <div className="profile-heading"><div className="profile-avatar">{initials}</div><button className="button secondary" onClick={() => setProfileOpen(true)}><Pencil size={14} />Edit profile</button></div>
           <h1 className="profile-name">{state.profile.name || "Your profile"}<span className="heading-period">.</span></h1>{state.profile.role && <p className="profile-role">{state.profile.role}</p>}{state.profile.bio && <p className="profile-bio">{state.profile.bio}</p>}
           <div className="profile-stats"><div><strong>{completedAll.length}</strong><span>Tasks completed</span></div><div><strong>{activeDays}</strong><span>Active days</span></div><div><strong>{thisMonth}</strong><span>This month</span></div></div>
@@ -223,6 +232,7 @@ export default function Workspace() {
           <div className="page-heading"><div><h1>Settings<span className="heading-period">.</span></h1></div></div>
           <section className="settings-section"><h2>Workspace</h2><div className="setting-row"><div><h3>Start the week on</h3></div><select aria-label="Start the week on" value={state.settings.weekStartsOn} disabled={!info} onChange={(event) => persist({ ...stateRef.current, settings: { ...stateRef.current.settings, weekStartsOn: Number(event.target.value) as 0 | 1 } })}><option value={1}>Monday</option><option value={0}>Sunday</option></select></div><div className="setting-row"><div><h3>Your profile</h3></div><button className="button secondary" onClick={() => setProfileOpen(true)}>Edit profile</button></div></section>
           <section className="settings-section"><h2>Storage & backups</h2><div className="storage-notice"><HardDrive size={20} strokeWidth={1.5} /><div><strong>{info?.mode === "desktop" ? "Saved on this laptop" : "Saved in this browser"}</strong></div></div><div className="setting-row"><div><h3>Automatic backups</h3></div><button className="switch" role="switch" aria-checked={state.settings.automaticBackups} aria-label="Automatic backups" disabled={!info} onClick={() => persist({ ...stateRef.current, settings: { ...stateRef.current.settings, automaticBackups: !stateRef.current.settings.automaticBackups } })}><span /></button></div>
+          {info?.mode === "desktop" && <div className="setting-row"><div><h3>Encrypt data on this laptop</h3><p>Locks your tasks, notes, search index and automatic backups to this Windows account. Imported files, manual backups and exports stay unencrypted. If you lose this Windows account, only a manual backup can bring your data back.</p></div><button className="switch" role="switch" aria-checked={state.settings.encryptAtRest} aria-label="Encrypt data on this laptop" disabled={!info.encryptionAvailable || isSample} onClick={() => persist({ ...stateRef.current, settings: { ...stateRef.current.settings, encryptAtRest: !stateRef.current.settings.encryptAtRest } })}><span /></button></div>}
           {info?.backupError && <p className="backup-warning" role="alert">{info.backupError} Choose an available backup folder below.</p>}
           {info?.mode === "desktop" && <div className="setting-row"><div><h3>Imported files</h3><p>{formatBytes(info.filesBytes ?? 0)}</p><p className="storage-path">{info.filesLocation}</p></div><button className="button secondary" disabled={busy} onClick={() => action(async () => { await window.notelah!.openNotesFolder(); })}><Folder size={14} />Open folder</button></div>}
           {info?.mode === "desktop" && <div className="setting-row"><div><h3>Backup folder</h3><p className="storage-path">{info.backupFolder}</p></div><button className="button secondary" disabled={busy} onClick={() => action(async () => { const result = await window.notelah!.chooseBackupFolder(); if (result) { setInfo(result); setNotice("Backup folder updated."); } })}><Folder size={14} />Choose folder</button></div>}
@@ -246,10 +256,17 @@ function TaskEditor({ task, onSave, onCancel }: { task: Task; onSave: (fields: P
   const [title, setTitle] = useState(task.title);
   const [note, setNote] = useState(task.note);
   const [date, setDate] = useState(task.plannedDate ?? "");
-  return <form onSubmit={(event) => { event.preventDefault(); if (title.trim()) onSave({ title: title.trim(), note, plannedDate: date || null }); }}><label className="field-label" htmlFor="task-title">Task</label><input id="task-title" className="field-input" value={title} maxLength={500} onChange={(event) => setTitle(event.target.value)} required autoFocus /><label className="field-label" htmlFor="task-note">Notes</label><textarea id="task-note" className="field-input note-input" value={note} maxLength={20000} onChange={(event) => setNote(event.target.value)} /><label className="field-label" htmlFor="task-date">Date</label><div className="date-field"><input id="task-date" className="field-input" type="date" value={date} onChange={(event) => setDate(event.target.value)} />{date && <button type="button" className="text-button" onClick={() => setDate("")}>Clear date</button>}</div><div className="modal-actions"><button type="button" className="button secondary" onClick={onCancel}>Cancel</button><button className="button primary" type="submit" disabled={!title.trim()}>Save task</button></div></form>;
+  const [remind, setRemind] = useState(task.remindAt ? localDateTime(task.remindAt) : "");
+  const [repeat, setRepeat] = useState(task.repeat ?? "");
+  return <form onSubmit={(event) => { event.preventDefault(); if (title.trim()) onSave({ title: title.trim(), note, plannedDate: date || null, remindAt: remind ? new Date(remind).toISOString() : null, repeat: date && repeat ? repeat as Task["repeat"] : null }); }}><label className="field-label" htmlFor="task-title">Task</label><input id="task-title" className="field-input" value={title} maxLength={500} onChange={(event) => setTitle(event.target.value)} required autoFocus /><label className="field-label" htmlFor="task-note">Notes</label><textarea id="task-note" className="field-input note-input" value={note} maxLength={20000} onChange={(event) => setNote(event.target.value)} /><label className="field-label" htmlFor="task-date">Date</label><div className="date-field"><input id="task-date" className="field-input" type="date" value={date} onChange={(event) => setDate(event.target.value)} />{date && <button type="button" className="text-button" onClick={() => setDate("")}>Clear date</button>}</div><label className="field-label" htmlFor="task-remind">Remind me</label><div className="date-field"><input id="task-remind" className="field-input" type="datetime-local" value={remind} onChange={(event) => setRemind(event.target.value)} />{remind && <button type="button" className="text-button" onClick={() => setRemind("")}>Clear</button>}</div><label className="field-label" htmlFor="task-repeat">Repeat</label><select id="task-repeat" className="field-input" value={date ? repeat : ""} disabled={!date} onChange={(event) => setRepeat(event.target.value)}><option value="">Does not repeat</option><option value="daily">Every day</option><option value="weekly">Every week</option><option value="monthly">Every month</option></select><div className="modal-actions"><button type="button" className="button secondary" onClick={onCancel}>Cancel</button><button className="button primary" type="submit" disabled={!title.trim()}>Save task</button></div></form>;
 }
 
 function ProfileEditor({ profile, onSave, onCancel }: { profile: WorkspaceState["profile"]; onSave: (profile: WorkspaceState["profile"]) => void; onCancel: () => void }) {
   const [draft, setDraft] = useState(profile);
   return <form onSubmit={(event) => { event.preventDefault(); onSave(draft); }}><label className="field-label" htmlFor="profile-name">Name</label><input id="profile-name" className="field-input" value={draft.name} maxLength={100} onChange={(event) => setDraft({ ...draft, name: event.target.value })} autoFocus /><label className="field-label" htmlFor="profile-role">Role</label><input id="profile-role" className="field-input" placeholder="e.g. Student" value={draft.role} maxLength={160} onChange={(event) => setDraft({ ...draft, role: event.target.value })} /><label className="field-label" htmlFor="profile-bio">Bio</label><textarea id="profile-bio" className="field-input note-input" value={draft.bio} maxLength={1000} onChange={(event) => setDraft({ ...draft, bio: event.target.value })} /><div className="modal-actions"><button type="button" className="button secondary" onClick={onCancel}>Cancel</button><button className="button primary" type="submit">Save profile</button></div></form>;
+}
+
+function localDateTime(iso: string): string {
+  const date = new Date(iso);
+  return `${localDate(date)}T${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }

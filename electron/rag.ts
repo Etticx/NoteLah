@@ -28,7 +28,7 @@ export class RagService {
   async initialize(wasm: string) {
     this.SQL = await initSqlJs({ locateFile: () => wasm });
     try {
-      this.db = new this.SQL.Database(await fs.readFile(this.location));
+      this.db = new this.SQL.Database(this.store.fromDisk(await fs.readFile(this.location)));
       if (this.db.exec("PRAGMA quick_check")[0]?.values[0]?.[0] !== "ok") throw new Error("Invalid index");
       this.db.exec("SELECT id, data FROM documents; SELECT value FROM configuration");
     } catch { this.db?.close(); this.db = this.emptyIndex(); }
@@ -39,6 +39,8 @@ export class RagService {
     return db;
   }
   cancel() { this.active?.abort(); }
+  /** Rewrites the index file after encryption at rest is switched on or off. */
+  async reseal() { await atomicWrite(this.location, this.store.toDisk(this.db.export())); }
   models() { return this.ollama.models(); }
   private progress(message: string, completed = 0, total = 0) { this.status = { busy: true, message, completed, total }; }
   private async exclusive<T>(run: (signal: AbortSignal) => Promise<T>) {
@@ -50,7 +52,7 @@ export class RagService {
   async rebuild() {
     if (this.active) throw new Error("Stop the current operation before resetting the index.");
     const replacement = this.emptyIndex();
-    try { await atomicWrite(this.location, replacement.export()); }
+    try { await atomicWrite(this.location, this.store.toDisk(replacement.export())); }
     catch (error) { replacement.close(); throw error; }
     this.db.close(); this.db = replacement;
   }
@@ -129,7 +131,7 @@ export class RagService {
       }
       signal.throwIfAborted();
       if (libraryFingerprint(this.store.load()) !== libraryFingerprint(state)) throw new Error("Your notes changed while indexing. Ask again to use the latest version.");
-      await atomicWrite(this.location, next.export());
+      await atomicWrite(this.location, this.store.toDisk(next.export()));
       this.db.close(); this.db = next;
       return { chunks: all, warnings };
     } catch (error) { next.close(); throw error; }
