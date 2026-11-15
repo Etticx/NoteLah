@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, protocol, shell, Tray } from "electron";
 import { z } from "zod";
 import { mkdirSync, promises as fs } from "node:fs";
 import path from "node:path";
@@ -11,6 +11,7 @@ import { localDate } from "../src/lib/dates";
 import { RagService, ragRequestSchema } from "./rag";
 import { PdfViewer } from "./pdf-viewer";
 import { AgentService, agentRequestSchema } from "./agent";
+import { dueReminders } from "./reminders";
 
 protocol.registerSchemesAsPrivileged([{ scheme: "notelah", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 app.setName("NoteLah");
@@ -29,6 +30,10 @@ let agent: AgentService;
 const pdfViewer = new PdfViewer();
 let dirty = false;
 let closingDialog = false;
+let quitting = false;
+let tray: Tray | null = null;
+let trayHintShown = false;
+const notified = new Set<string>();
 let queue: Promise<unknown> = Promise.resolve();
 let preview: RestorePreview | null = null;
 let previewFiles: FileContents = new Map();
@@ -39,13 +44,21 @@ function serial<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
+function showWindow() { if (window?.isMinimized()) window.restore(); window?.show(); window?.focus(); }
+
+function notify(title: string, body: string) {
+  if (!Notification.isSupported()) return;
+  const notification = new Notification({ title, body, icon: path.join(app.getAppPath(), "assets/icon.png") });
+  notification.on("click", showWindow); notification.show();
+}
+
 function info(): StorageInfo {
   return { mode: "desktop", location: store.databasePath, backupFolder: store.backupFolder, lastBackup: store.lastBackup, backupError: store.backupError, filesLocation: store.library.directory, filesBytes: store.filesBytes };
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on("second-instance", () => { if (window?.isMinimized()) window.restore(); window?.focus(); });
+  app.on("second-instance", showWindow);
   app.whenReady().then(async () => {
     try {
       store = new DatabaseStore(testDirectory ?? path.join(app.getPath("appData"), "NoteLah"));
@@ -168,12 +181,24 @@ else {
         await store.restore(preview.state, previewFiles); agent.clear(); preview = null; previewFiles = new Map();
         return { state: store.load(), info: info() };
       });
+      tray = new Tray(path.join(app.getAppPath(), "assets/icon.png"));
+      tray.setToolTip("NoteLah");
+      tray.setContextMenu(Menu.buildFromTemplate([{ label: "Open NoteLah", click: showWindow }, { type: "separator" }, { label: "Quit NoteLah", click: () => app.quit() }]));
+      tray.on("click", showWindow);
+      // Reminders read saved tasks only; the renderer stays the single writer.
+      setInterval(() => { for (const task of dueReminders(store.load().tasks, Date.now(), notified)) notify("NoteLah reminder", task.title); }, 30_000);
       window.on("close", (event) => {
+        if (!quitting) {
+          // Closing keeps NoteLah in the tray so reminders and quick capture still work.
+          event.preventDefault(); window?.hide();
+          if (!trayHintShown) { trayHintShown = true; notify("NoteLah is still running", "Reminders stay on. Right-click the tray icon and choose Quit to close it."); }
+          return;
+        }
         if (!dirty) return;
         event.preventDefault();
         if (closingDialog) return;
         closingDialog = true;
-        dialog.showMessageBox(window!, { type: "warning", title: "Changes aren't saved yet", message: "Keep NoteLah open until your changes are saved.", buttons: ["Keep open", "Close without saving"], defaultId: 0, cancelId: 0 }).then(({ response }) => { closingDialog = false; if (response === 1) { dirty = false; window?.close(); } });
+        dialog.showMessageBox(window!, { type: "warning", title: "Changes aren't saved yet", message: "Keep NoteLah open until your changes are saved.", buttons: ["Keep open", "Close without saving"], defaultId: 0, cancelId: 0 }).then(({ response }) => { closingDialog = false; if (response === 1) { dirty = false; window?.close(); } else quitting = false; });
       });
       window.once("ready-to-show", () => window?.show());
       await window.loadURL("notelah://app/");
@@ -183,4 +208,4 @@ else {
   });
 }
 app.on("window-all-closed", () => app.quit());
-app.on("before-quit", () => { if (!dirty) { agent?.clear(); rag?.cancel(); store?.close(); } });
+app.on("before-quit", () => { quitting = true; if (!dirty) { agent?.clear(); rag?.cancel(); store?.close(); } });
