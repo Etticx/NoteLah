@@ -54,14 +54,18 @@ export default function Workspace() {
   useEffect(() => { statusRef.current = status; }, [status]);
   useEffect(() => {
     let mounted = true;
-    setToday(localDate()); setSelectedDay(localDate());
+    let current = localDate();
+    setToday(current); setSelectedDay(current);
+    // An app left in the tray past midnight moves on to the new day, unless another day is open.
+    const syncToday = () => { const previous = current; current = localDate(); if (current === previous) return; const next = current; setToday(next); setSelectedDay((day) => day === previous ? next : day); };
     loadWorkspace().then((result) => { if (mounted) { stateRef.current = result.state; setState(result.state); setInfo(result.info); setStatus("saved"); } }).catch((error: Error) => { if (mounted) { setError(error.message); setStatus("error"); } });
     const syncView = () => { const hash = window.location.hash.slice(1); if (navigation.some((item) => item.id === hash)) { if (noteDraftDirty.current && hash !== "notes" && !window.confirm("Discard unsaved note changes?")) { window.history.replaceState(null, "", "#notes"); return; } setView(hash as View); } };
     syncView(); window.addEventListener("hashchange", syncView);
-    const interval = window.setInterval(() => setToday(localDate()), 30000);
+    const interval = window.setInterval(syncToday, 30000);
+    window.addEventListener("focus", syncToday); document.addEventListener("visibilitychange", syncToday);
     const unload = (event: BeforeUnloadEvent) => { if (noteDraftDirty.current || statusRef.current === "saving" || statusRef.current === "error") { event.preventDefault(); } };
     window.addEventListener("beforeunload", unload);
-    return () => { mounted = false; clearInterval(interval); window.removeEventListener("hashchange", syncView); window.removeEventListener("beforeunload", unload); };
+    return () => { mounted = false; clearInterval(interval); window.removeEventListener("focus", syncToday); document.removeEventListener("visibilitychange", syncToday); window.removeEventListener("hashchange", syncView); window.removeEventListener("beforeunload", unload); };
   }, []);
 
   useEffect(() => {
