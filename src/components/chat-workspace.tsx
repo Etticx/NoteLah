@@ -30,6 +30,7 @@ export default function ChatWorkspace({ state, enabled, visible, handoff, onHand
   const [source, setSource] = useState<{ note: Note; passage: RagSource } | null>(null);
   const initialized = useRef(false);
   const end = useRef<HTMLDivElement>(null);
+  const followsToday = useRef(true);
   const pendingSend = useRef<{ text: string; date: string } | null>(null);
 
   async function refreshModels() {
@@ -54,8 +55,17 @@ export default function ChatWorkspace({ state, enabled, visible, handoff, onHand
   useEffect(() => { if (visible) end.current?.scrollIntoView({ block: "nearest" }); }, [turns, busy, visible]);
   useEffect(() => { if (folder && !state.folders.some((item) => item.id === folder)) setFolder(""); }, [state.folders, folder]);
 
+  // Choosing any other day stops the plan date from moving at midnight.
+  const pickDate = (value: string) => { followsToday.current = value === localDate(); setDate(value); };
+  useEffect(() => {
+    const sync = () => { if (followsToday.current) setDate(localDate()); };
+    const timer = window.setInterval(sync, 30000);
+    window.addEventListener("focus", sync);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", sync); };
+  }, []);
+
   // A goal typed on Today arrives here: prefill the composer, then send once the models have loaded.
-  useEffect(() => { if (!handoff) return; pendingSend.current = handoff; setMode("breakdown"); setDate(handoff.date); setQuestion(handoff.text); onHandoffTaken(); }, [handoff]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!handoff) return; pendingSend.current = handoff; setMode("breakdown"); pickDate(handoff.date); setQuestion(handoff.text); onHandoffTaken(); }, [handoff]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { const next = pendingSend.current; if (next && enabled && !busy && !applying && chatModel && embeddingModel) void send(next.text, "breakdown", next.date); });
 
   const ask = (event: React.FormEvent) => { event.preventDefault(); void send(question.trim(), mode, date); };
@@ -105,8 +115,9 @@ export default function ChatWorkspace({ state, enabled, visible, handoff, onHand
         <label>Search in<select aria-label="Search in" value={folder} disabled={busy} onChange={(e) => { setFolder(e.target.value); setTurns([]); }}><option value="">All notes</option>{state.folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label>
         <button className="icon-button" aria-label="Refresh local models" title="Refresh local models" disabled={busy || loadingModels} onClick={() => void refreshModels()}><RefreshCw size={16} /></button>
       </div>
-      {mode !== "notes" && <div className="agent-settings"><label>Plan date<input aria-label="Plan date" type="date" value={date} disabled={busy || applying} onChange={e => setDate(e.target.value)} /></label>{mode === "plan" && <label>Available minutes<input aria-label="Available minutes" type="number" min={5} max={480} step={5} value={minutes} disabled={busy || applying} onChange={e => setMinutes(Number(e.target.value))} /></label>}<label className="agent-preference">Session preference<input aria-label="Session preference" placeholder="e.g. sessions under 30 minutes" value={preference} maxLength={300} disabled={busy || applying} onChange={e => setPreference(e.target.value)} /></label></div>}
+      {mode !== "notes" && <div className="agent-settings"><label>Plan date<input aria-label="Plan date" type="date" value={date} disabled={busy || applying} onChange={e => pickDate(e.target.value)} /></label>{mode === "plan" && <label>Available minutes<input aria-label="Available minutes" type="number" min={5} max={480} step={5} value={minutes} disabled={busy || applying} onChange={e => setMinutes(Number(e.target.value))} /></label>}<label className="agent-preference">Session preference<input aria-label="Session preference" placeholder="e.g. sessions under 30 minutes" value={preference} maxLength={300} disabled={busy || applying} onChange={e => setPreference(e.target.value)} /></label></div>}
       {error && <p className="chat-error" role="alert">{error}</p>}
+      {!chatModel && !loadingModels && <p className="chat-help">No chat model selected. Choose an answer model, or run <code>ollama pull qwen3.5:2b-q4_K_M</code>, then refresh.</p>}
       {!embeddingModel && !loadingModels && <p className="chat-help">No embedding model. Run <code>ollama pull nomic-embed-text</code>, then refresh.</p>}
       <div className="chat-conversation" aria-label="Conversation">
         {!turns.length && <div className="chat-welcome"><MessageCircle size={30} strokeWidth={1.3} /><h2>{mode === "breakdown" ? "What goal?" : mode === "plan" ? "What to work on?" : "What to find?"}</h2></div>}
