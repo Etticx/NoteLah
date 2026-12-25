@@ -100,7 +100,7 @@ export function agentToolFormat(allowed: string[], taskIds: string[], minutes: n
     tool: { type: "string", enum: allowed }, query: { type: "string", maxLength: 300 },
     drafts: breakdownToolFormat(allowed, limit).properties.drafts, firstReason: breakdownToolFormat(allowed).properties.firstReason, assumptions: breakdownToolFormat(allowed).properties.assumptions,
     taskId: { type: "string", enum: ["", ...taskIds] }, summary: { type: "string", maxLength: 1000 },
-    items: { type: "array", maxItems: Math.min(limit, taskIds.length), items: { type: "object", additionalProperties: false, required: ["taskId", "minutes", "reason"], properties: {
+    items: { type: "array", minItems: allowed.join() === "propose_plan" ? 1 : 0, maxItems: Math.min(limit, taskIds.length), items: { type: "object", additionalProperties: false, required: ["taskId", "minutes", "reason"], properties: {
       taskId: taskIds.length ? { type: "string", enum: taskIds } : { type: "string" }, minutes: { type: "integer", minimum: 5, maximum: minutes }, reason: { type: "string", minLength: 1, maxLength: 400 },
     } } },
   } };
