@@ -21,7 +21,7 @@ if (require.main === module) (async () => {
   const app = await _electron.launch({ args: ['.'], env });
   const errors = []; let monitor;
   try {
-    const page = await app.firstWindow(); page.on('pageerror', error => errors.push(error.message));
+    const page = await require('./main-window.cjs')(app); page.on('pageerror', error => errors.push(error.message));
     await page.setViewportSize({ width: 1240, height: 900 });
     await page.getByText('All changes saved', { exact: true }).waitFor();
     assert.equal(path.resolve((await page.evaluate(() => window.notelah.load())).info.location), path.join(root, 'data', 'notelah.sqlite'), 'Refuse to edit a workspace outside this isolated QA directory');

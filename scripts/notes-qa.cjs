@@ -13,7 +13,7 @@ const path = require('node:path');
   const app = await _electron.launch({ args: ['.'], cwd: process.cwd(), env });
   const errors = [];
   try {
-    const page = await app.firstWindow();
+    const page = await require('./main-window.cjs')(app);
     page.on('pageerror', error => errors.push(error.message));
     await page.setViewportSize({ width: 1420, height: 1000 });
     await page.getByRole('button', { name: 'Notes', exact: true }).click();

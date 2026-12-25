@@ -14,7 +14,7 @@ const assert = require('node:assert/strict');
   const app = await _electron.launch({ args: ['.'], env });
   let monitor;
   try {
-    const page = await app.firstWindow();
+    const page = await require('./main-window.cjs')(app);
     await page.getByText('All changes saved', { exact: true }).waitFor();
     assert.equal(path.resolve((await page.evaluate(() => window.notelah.load())).info.location), path.join(root, 'data', 'notelah.sqlite'));
     await app.evaluate(({ dialog }, file) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] }); }, backup);

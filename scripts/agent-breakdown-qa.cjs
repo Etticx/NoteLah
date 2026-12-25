@@ -8,11 +8,11 @@ const question = 'so can u list down if i wanna research about my SDC hackathon 
   const env = { ...process.env, NOTELAH_TEST_DATA_DIR: path.join(root, 'data') }; delete env.ELECTRON_RUN_AS_NODE;
   const app = await _electron.launch({ args: ['.'], env }); let monitor;
   try {
-    const page = await app.firstWindow(); await page.getByText('All changes saved', { exact: true }).waitFor();
+    const page = await require('./main-window.cjs')(app); await page.getByText('All changes saved', { exact: true }).waitFor();
     assert.equal(path.resolve((await page.evaluate(() => window.notelah.load())).info.location), path.join(root, 'data', 'notelah.sqlite'), 'Refuse non-isolated data');
     const original = await page.evaluate(async () => {
       const { state } = await window.notelah.load(), now = new Date().toISOString();
-      state.tasks = [{ id: crypto.randomUUID(), title: 'Buy groceries', note: 'Keep this unrelated task unchanged', plannedDate: null, completedAt: null, createdAt: now, updatedAt: now }];
+      state.tasks = [{ id: crypto.randomUUID(), title: 'Buy groceries', note: 'Keep this unrelated task unchanged', plannedDate: null, completedAt: null, remindAt: null, repeat: null, createdAt: now, updatedAt: now }];
       state.profile.name = 'Synthetic breakdown QA'; await window.notelah.save(state); return state;
     });
     await page.reload(); await page.getByText('All changes saved', { exact: true }).waitFor();

@@ -11,13 +11,13 @@ const assert = require('node:assert/strict');
   const app = await _electron.launch({ args: ['.'], env });
   let monitor; const errors = [];
   try {
-    const page = await app.firstWindow(); page.on('pageerror', e => errors.push(e.message));
+    const page = await require('./main-window.cjs')(app); page.on('pageerror', e => errors.push(e.message));
     await page.getByText('All changes saved', { exact: true }).waitFor();
     assert.equal(path.resolve((await page.evaluate(() => window.notelah.load())).info.location), path.join(root, 'data', 'notelah.sqlite'), 'Refuse to edit any non-isolated workspace');
     const original = await page.evaluate(async () => {
       const { state } = await window.notelah.load(); const now = new Date().toISOString();
       state.profile.name = 'Synthetic QA';
-      state.tasks = ['Build hackathon prototype', 'Prepare hackathon slides', 'Buy groceries'].map(title => ({ id: crypto.randomUUID(), title, note: 'Synthetic example', plannedDate: null, completedAt: null, createdAt: now, updatedAt: now }));
+      state.tasks = ['Build hackathon prototype', 'Prepare hackathon slides', 'Buy groceries'].map(title => ({ id: crypto.randomUUID(), title, note: 'Synthetic example', plannedDate: null, completedAt: null, remindAt: null, repeat: null, createdAt: now, updatedAt: now }));
       state.notes.push({ id: crypto.randomUUID(), title: 'Hackathon brief', body: 'The hackathon team must prepare a working prototype and slides. Work on the prototype before the slides.', folderId: null, file: null, createdAt: now, updatedAt: now });
       await window.notelah.save(state); return state;
     });
