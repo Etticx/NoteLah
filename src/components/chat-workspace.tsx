@@ -1,96 +1,84 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, MessageCircle, RefreshCw, Send, Square } from "lucide-react";
+import { ArrowUp, ArrowUpRight, MessageCircle, Square } from "lucide-react";
 import Modal from "./dialog";
 import type { Note, WorkspaceState } from "@/lib/model";
-import type { ChatModels, RagReply, RagSource, RagStatus } from "@/lib/rag-types";
+import type { ChatIntent, RagReply, RagSource } from "@/lib/rag-types";
 import type { AgentReply, AgentReceipt } from "@/lib/agent-types";
-import { localDate } from "@/lib/dates";
+import { localDate, minutesIn, planDayIn } from "@/lib/dates";
 import AgentPlan from "./agent-plan";
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
-type Turn = { question: string; reply?: RagReply; agent?: AgentReply; receipt?: AgentReceipt; undone?: boolean; error?: string };
-export default function ChatWorkspace({ state, enabled, visible, handoff, onHandoffTaken, onAgentAction }: { state: WorkspaceState; enabled: boolean; visible: boolean; handoff: { text: string; date: string } | null; onHandoffTaken: () => void; onAgentAction: (kind: "apply" | "undo", token: string) => Promise<AgentReceipt | undefined> }) {
-  const [mode, setMode] = useState<"notes" | "plan" | "breakdown">("notes");
-  const [minutes, setMinutes] = useState(120);
-  const [date, setDate] = useState(localDate);
-  const [preference, setPreference] = useState("");
+const examples = ["What should I do first today?", "Help me prepare for my exam", "What deadlines are in my notes?"];
+const working: Record<ChatIntent, string> = { notes: "Looking through your notes…", plan: "Planning…", breakdown: "Working out the steps…", change: "Changing the list…", greeting: "Thinking…" };
+// `goal` is what a list is for, so "make it shorter" can be applied to it.
+type Turn = { question: string; goal?: string; intent?: ChatIntent; reply?: RagReply; agent?: AgentReply; receipt?: AgentReceipt; undone?: boolean; error?: string };
+
+export default function ChatWorkspace({ state, enabled, visible, handoff, onHandoffTaken, onAgentAction, onOpenDay }: { state: WorkspaceState; enabled: boolean; visible: boolean; handoff: { text: string; date: string } | null; onHandoffTaken: () => void; onAgentAction: (kind: "apply" | "undo", token: string) => Promise<AgentReceipt | undefined>; onOpenDay: (day: string) => void }) {
   const [applying, setApplying] = useState(false);
-  const [models, setModels] = useState<ChatModels>([]);
-  const [chatModel, setChatModel] = useState("");
-  const [embeddingModel, setEmbeddingModel] = useState("");
-  const [folder, setFolder] = useState("");
+  const [models, setModels] = useState<{ chat: string; embedding: string } | null>(null);
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [busy, setBusy] = useState(false);
-  const [loadingModels, setLoadingModels] = useState(false);
   const [error, setError] = useState("");
-  const [progress, setProgress] = useState<RagStatus | null>(null);
   const [source, setSource] = useState<{ note: Note; passage: RagSource } | null>(null);
   const initialized = useRef(false);
   const end = useRef<HTMLDivElement>(null);
-  const followsToday = useRef(true);
+  const input = useRef<HTMLTextAreaElement>(null);
+  // Another day chosen on Today stays the plan day for this conversation. Null means whatever today is when sending.
+  const chosenDay = useRef<string | null>(null);
   const pendingSend = useRef<{ text: string; date: string } | null>(null);
 
-  async function refreshModels() {
+  async function findModels() {
     if (!window.notelah) return;
-    setLoadingModels(true); setError("");
+    setModels(null); setError("");
     try {
       const available = await window.notelah.chatModels();
-      setModels(available);
-      const previous = JSON.parse(localStorage.getItem("notelah-chat-models") ?? "{}");
-      setChatModel((current) => available.find((m) => m.chat && m.name === (current || previous.chat))?.name ?? available.find((m) => m.chat && /qwen3.5.*2b/i.test(m.name))?.name ?? available.find((m) => m.chat)?.name ?? "");
-      setEmbeddingModel((current) => available.find((m) => m.embedding && m.name === (current || previous.embedding))?.name ?? available.find((m) => m.embedding && m.name.startsWith("nomic-embed-text"))?.name ?? available.find((m) => m.embedding)?.name ?? "");
-    } catch (error) { setError(errorMessage(error)); }
-    finally { setLoadingModels(false); }
+      const chat = available.filter((m) => m.chat), embedding = available.filter((m) => m.embedding);
+      setModels({
+        chat: (chat.find((m) => /qwen3.5.*2b/i.test(m.name)) ?? chat[0])?.name ?? "",
+        embedding: (embedding.find((m) => m.name.startsWith("nomic-embed-text")) ?? embedding[0])?.name ?? "",
+      });
+    } catch (error) { setModels({ chat: "", embedding: "" }); setError(errorMessage(error)); }
   }
-  useEffect(() => { if (enabled && visible && !initialized.current) { initialized.current = true; void refreshModels(); } }, [enabled, visible]);
-  useEffect(() => {
-    if (!busy) return;
-    let mounted = true;
-    const timer = setInterval(() => { void window.notelah?.chatStatus().then((status) => { if (mounted) setProgress(status); }).catch(() => undefined); }, 700);
-    return () => { mounted = false; clearInterval(timer); };
-  }, [busy]);
+  const ready = !!models?.chat && !!models.embedding;
+  useEffect(() => { if (enabled && visible && !initialized.current) { initialized.current = true; void findModels(); } }, [enabled, visible]);
   useEffect(() => { if (visible) end.current?.scrollIntoView({ block: "nearest" }); }, [turns, busy, visible]);
-  useEffect(() => { if (folder && !state.folders.some((item) => item.id === folder)) setFolder(""); }, [state.folders, folder]);
+  useEffect(() => { if (visible && !busy) input.current?.focus(); }, [visible, busy, enabled]);
 
-  // Choosing any other day stops the plan date from moving at midnight.
-  const pickDate = (value: string) => { followsToday.current = value === localDate(); setDate(value); };
-  useEffect(() => {
-    const sync = () => { if (followsToday.current) setDate(localDate()); };
-    const timer = window.setInterval(sync, 30000);
-    window.addEventListener("focus", sync);
-    return () => { window.clearInterval(timer); window.removeEventListener("focus", sync); };
-  }, []);
+  // A goal typed on Today arrives here and is sent once the models are known.
+  useEffect(() => { if (!handoff) return; pendingSend.current = handoff; chosenDay.current = handoff.date === localDate() ? null : handoff.date; onHandoffTaken(); }, [handoff]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const next = pendingSend.current; if (next && enabled && !busy && !applying && ready) void send(next.text, "breakdown"); });
 
-  // A goal typed on Today arrives here: prefill the composer, then send once the models have loaded.
-  useEffect(() => { if (!handoff) return; pendingSend.current = handoff; setMode("breakdown"); pickDate(handoff.date); setQuestion(handoff.text); onHandoffTaken(); }, [handoff]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { const next = pendingSend.current; if (next && enabled && !busy && !applying && chatModel && embeddingModel) void send(next.text, "breakdown", next.date); });
-
-  const ask = (event: React.FormEvent) => { event.preventDefault(); void send(question.trim(), mode, date); };
-  // mode and date are arguments (shadowing state) so a hand-off can send before its state updates land.
-  async function send(text: string, mode: "notes" | "plan" | "breakdown", date: string) {
-    if (!window.notelah || !enabled || busy || applying || !text || !chatModel || !embeddingModel) return;
+  // `replace` answers an earlier message again as a different kind of request.
+  async function send(text: string, chosenIntent?: ChatIntent, replace?: number) {
+    if (!window.notelah || !enabled || busy || applying || !text || !models || !ready) return;
     pendingSend.current = null;
-    if (mode !== "notes" && (!date ||!Number.isInteger(minutes) || minutes < 5 || minutes > 480)) { setError("Choose a plan date and 5–480 available minutes."); return; }
-    setQuestion(""); setBusy(true); setError(""); setProgress({ busy: true, message: "Starting local search", completed: 0, total: 0 });
-    const index = turns.length;
-    const history = turns.filter((turn) => turn.reply).slice(-4).map((turn) => ({ question: turn.question, answer: turn.reply!.answer }));
-    setTurns((current) => [...current, { question: text }]);
+    setBusy(true); setError("");
+    const index = replace ?? turns.length, earlier = turns.slice(0, index);
+    const update = (change: Partial<Turn>) => setTurns((current) => current.map((turn, i) => i === index ? { ...turn, ...change } : turn));
+    setTurns((current) => replace === undefined ? [...current, { question: text, intent: chosenIntent }] : current.map((turn, i) => i === index ? { question: text, intent: chosenIntent } : turn));
+    const common = { question: text, folderId: null, chatModel: models.chat, embeddingModel: models.embedding };
     try {
-      localStorage.setItem("notelah-chat-models", JSON.stringify({ chat: chatModel, embedding: embeddingModel }));
-      if (mode !== "notes") {
-        const history = turns.filter(t => t.agent && (mode !== "breakdown" || t.agent.kind === "task_draft")).slice(-2).map(t => ({ question: t.question, summary: `${t.agent!.summary} ${t.agent!.items.map(i => `${i.title}: ${i.minutes} min`).join("; ")} ${t.agent!.draftTasks?.map(task => task.title).join("; ") ?? ""}`.slice(0, 1000) }));
-        const agent = await window.notelah.agentPlan({ question: text, intent: mode === "breakdown" ? "breakdown" : "plan", folderId: folder || null, chatModel, embeddingModel, date, minutes, preference, history });
-        setTurns(current => current.map((turn, i) => i === index ? { ...turn, agent } : turn));
-        if (agent.kind === "task_draft") setMode("breakdown");
-      } else {
-        const reply = await window.notelah.chatAsk({ question: text, folderId: folder || null, chatModel, embeddingModel, history });
-        setTurns((current) => current.map((turn, i) => i === index ? { ...turn, reply } : turn));
+      const last = earlier.filter((turn) => turn.intent).at(-1);
+      const intent = chosenIntent ?? await window.notelah.chatRoute({ message: text, chatModel: models.chat, previous: last ? { message: last.question, intent: last.intent! } : null });
+      update({ intent });
+      if (intent === "notes") {
+        const history = earlier.filter((turn) => turn.reply).slice(-4).map((turn) => ({ question: turn.question, answer: turn.reply!.answer }));
+        update({ reply: await window.notelah.chatAsk({ ...common, history }) });
+      } else if (intent !== "greeting") {
+        const list = intent === "change" ? earlier.filter((turn) => turn.agent && turn.agent.kind !== "clarification").at(-1) : undefined;
+        const goal = list?.goal ?? text, previous = [...(list?.agent?.draftTasks ?? []).map((task) => ({ title: task.title, note: task.note.split("\n\nAI-suggested")[0] })), ...(list?.agent?.items ?? []).map((task) => ({ title: task.title, note: "" }))];
+        update({ goal });
+        update({ agent: await window.notelah.agentPlan({
+          ...common, question: goal, intent: list ? list.agent!.kind === "plan" ? "plan" : "breakdown" : intent === "plan" ? "plan" : "breakdown",
+          date: list?.agent?.date ?? chosenDay.current ?? planDayIn(text), minutes: minutesIn(text, minutesIn(goal)), history: [],
+          preference: "", ...(list ? { change: { request: text.slice(0, 500), previous: previous.slice(0, 8) } } : {}),
+        }) });
       }
-    } catch (error) { setTurns((current) => current.map((turn, i) => i === index ? { ...turn, error: errorMessage(error) } : turn)); }
-    finally { setBusy(false); setProgress(null); }
+    } catch (error) { update({ error: errorMessage(error) }); }
+    finally { setBusy(false); }
   }
   async function openSource(passage: RagSource) {
     try { const note = await window.notelah!.chatSource(passage.noteId); setSource({ note, passage }); }
@@ -105,33 +93,39 @@ export default function ChatWorkspace({ state, enabled, visible, handoff, onHand
     } catch (error) { setError(errorMessage(error)); }
     finally { setApplying(false); }
   }
+  const answerText = (reply: RagReply) => reply.answer.split(/(\[\d+\])/g).map((part, i) => {
+    const label = /^\[(\d+)\]$/.exec(part), passage = label && reply.sources.find((s) => s.label === Number(label[1]));
+    if (passage) return <button className="chat-citation" key={i} onClick={() => void openSource(passage)} title={passage.title} aria-label={`Source ${passage.label}: ${passage.title}`}>{part}</button>;
+    return part.split(/(\*\*[^*]+\*\*)/g).map((text, j) => text.startsWith("**") && text.endsWith("**") ? <strong key={`${i}-${j}`}>{text.slice(2, -2)}</strong> : text);
+  });
+  const blocked = applying || busy || !enabled || !ready;
+
   return <>
-    <div className="page-heading"><div><h1>Chat<span className="heading-period">.</span></h1></div><button className="button secondary" disabled={busy || applying || !turns.length} onClick={() => { setTurns([]); setError(""); }}>New chat</button></div>
-    {!enabled ? <div className="notes-empty"><MessageCircle size={28} /><h3>Chat needs the Windows app</h3></div> : <>
-      <div className="chat-settings">
-        <label>Chat mode<select aria-label="Chat mode" value={mode} disabled={busy || applying} onChange={e => setMode(e.target.value as "notes" | "plan" | "breakdown")}><option value="notes">Ask my notes</option><option value="plan">Plan my day</option><option value="breakdown">Break down a goal</option></select></label>
-        <label>Answer model<select aria-label="Answer model" value={chatModel} disabled={busy || loadingModels} onChange={(e) => setChatModel(e.target.value)}><option value="">Select a model</option>{models.filter((m) => m.chat).map((m) => <option key={m.name}>{m.name}</option>)}</select></label>
-        <label>Embedding model<select aria-label="Embedding model" value={embeddingModel} disabled={busy || loadingModels} onChange={(e) => setEmbeddingModel(e.target.value)}><option value="">Select a model</option>{models.filter((m) => m.embedding).map((m) => <option key={m.name}>{m.name}</option>)}</select></label>
-        <label>Search in<select aria-label="Search in" value={folder} disabled={busy} onChange={(e) => { setFolder(e.target.value); setTurns([]); }}><option value="">All notes</option>{state.folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label>
-        <button className="icon-button" aria-label="Refresh local models" title="Refresh local models" disabled={busy || loadingModels} onClick={() => void refreshModels()}><RefreshCw size={16} /></button>
-      </div>
-      {mode !== "notes" && <div className="agent-settings"><label>Plan date<input aria-label="Plan date" type="date" value={date} disabled={busy || applying} onChange={e => pickDate(e.target.value)} /></label>{mode === "plan" && <label>Available minutes<input aria-label="Available minutes" type="number" min={5} max={480} step={5} value={minutes} disabled={busy || applying} onChange={e => setMinutes(Number(e.target.value))} /></label>}<label className="agent-preference">Session preference<input aria-label="Session preference" placeholder="e.g. sessions under 30 minutes" value={preference} maxLength={300} disabled={busy || applying} onChange={e => setPreference(e.target.value)} /></label></div>}
-      {error && <p className="chat-error" role="alert">{error}</p>}
-      {!chatModel && !loadingModels && <p className="chat-help">No chat model selected. Choose an answer model, or run <code>ollama pull qwen3.5:2b-q4_K_M</code>, then refresh.</p>}
-      {!embeddingModel && !loadingModels && <p className="chat-help">No embedding model. Run <code>ollama pull nomic-embed-text</code>, then refresh.</p>}
+    <div className="page-heading"><div><h1>Chat<span className="heading-period">.</span></h1></div>{!!turns.length && <button className="button secondary" disabled={busy || applying} onClick={() => { setTurns([]); setError(""); chosenDay.current = null; }}>New chat</button>}</div>
+    {!enabled ? <div className="notes-empty"><MessageCircle size={28} /><h3>Chat needs the Windows app</h3></div> : <div className="chat-page">
       <div className="chat-conversation" aria-label="Conversation">
-        {!turns.length && <div className="chat-welcome"><MessageCircle size={30} strokeWidth={1.3} /><h2>{mode === "breakdown" ? "What goal?" : mode === "plan" ? "What to work on?" : "What to find?"}</h2></div>}
-        {turns.map((turn, index) => <article className="chat-turn" key={index}><div className="chat-question"><span>You</span><p>{turn.question}</p></div>{turn.error && <p className="chat-error" role="alert">{turn.error}</p>}{turn.reply && <div className="chat-answer"><span>NoteLah · {{ answer: "From your notes", inference: "Inferred from your notes", insufficient: "Not enough evidence", clarification: "Clarification needed" }[turn.reply.kind]}</span><p className="chat-answer-text">{turn.reply.answer.split(/(\[\d+\])/g).map((part, i) => { const label = /^\[(\d+)\]$/.exec(part); const passage = label && turn.reply!.sources.find((s) => s.label === Number(label[1])); return passage ? <button className="chat-citation" key={i} onClick={() => void openSource(passage)} aria-label={`Source ${passage.label}: ${passage.title}`}>{part}</button> : part.split(/(\*\*[^*]+\*\*)/g).map((text, j) => text.startsWith("**") && text.endsWith("**") ? <strong key={`${i}-${j}`}>{text.slice(2, -2)}</strong> : text); })}</p>
-          <details className="chat-sources"><summary>Search details</summary><p>Question used for search: {turn.reply.trace.searchQuestion}</p><p>{turn.reply.trace.rewritten ? "A follow-up reference was resolved before searching." : "Searched using this question independently."}</p><p>Keyword query: {turn.reply.trace.keywordQuery}</p><p>Keyword candidates: {turn.reply.trace.keywordCandidates} · Meaning candidates: {turn.reply.trace.vectorCandidates} · Context: {turn.reply.trace.contextBytes} bytes · {(turn.reply.trace.elapsedMs / 1000).toFixed(1)} seconds</p></details>
-          {!!turn.reply.warnings.length && <details className="chat-warnings"><summary>Indexing and answer notices ({turn.reply.warnings.length})</summary>{turn.reply.warnings.map((warning, i) => <p key={i}>{warning}</p>)}</details>}
-          {!!turn.reply.sources.length && <details className="chat-sources"><summary>Retrieved passages ({turn.reply.sources.length})</summary>{turn.reply.sources.map((passage) => <div className="chat-source" key={passage.id}><button className="text-button" onClick={() => void openSource(passage)}>[{passage.label}] {passage.title}{passage.page ? ` · page ${passage.page}` : ""}{passage.sectionHeading ? ` · ${passage.sectionHeading}` : ""}<ArrowUpRight size={12} /></button><p>{passage.text}</p><small>Keyword rank: {passage.bm25Rank ?? "—"} · Meaning rank: {passage.vectorRank ?? "—"} · RRF: {passage.score.toFixed(4)}</small></div>)}</details>}
-        </div>}{turn.agent && <AgentPlan onAskNotes={() => { setMode("notes"); setQuestion(turn.question); setError(""); }} reply={turn.agent} receipt={turn.receipt} undone={turn.undone} disabled={busy || applying || !enabled} onSource={passage => void openSource(passage)} onApply={() => void planAction(index, "apply", turn.agent!.token!)} onUndo={() => void planAction(index, "undo", turn.receipt!.token)} onDismiss={() => setTurns(current => current.map((t, i) => i === index ? { ...t, agent: { ...t.agent!, token: null } } : t))} />}</article>)}
-        {busy && <div className="chat-progress" role="status"><span className="saving-dot" />{progress?.message ?? "Working locally…"}{!!progress?.total && <span>{progress.completed}/{progress.total} {mode !== "notes" ? "steps" : "documents"}</span>}</div>}
-        <div ref={end} />
+        {!turns.length && ready && <div className="chat-welcome"><h2>What can I help with?</h2><div className="agent-examples">{examples.map((example) => <button key={example} type="button" disabled={blocked} onClick={() => void send(example)}>{example}</button>)}</div></div>}
+        {turns.map((turn, index) => <article className="chat-turn" key={index}>
+          <div className="chat-question"><p>{turn.question}</p></div>
+          {turn.error && (/^Stopped/.test(turn.error) ? <p className="chat-help" role="status">Stopped.</p> : <p className="chat-error" role="alert">{turn.error}</p>)}
+          {turn.intent === "greeting" && !turn.error && <div className="chat-answer"><p className="chat-answer-text">{/thank|thx|\btq\b|\bty\b|terima kasih/i.test(turn.question) ? "You're welcome!" : "Hi! Ask me about your notes, or tell me what you need to get done."}</p></div>}
+          {turn.reply && <div className="chat-answer">
+            <p className="chat-answer-text">{answerText(turn.reply)}</p>
+            {turn.reply.kind === "inference" && <p className="chat-help">This is my best guess from your notes.</p>}
+            {turn.reply.kind === "insufficient" && turn.reply.warnings.map((warning, i) => <p className="chat-help" key={i}>{warning}</p>)}
+          </div>}
+          {turn.agent && <AgentPlan reply={turn.agent} receipt={turn.receipt} undone={turn.undone} disabled={busy || applying || !enabled} onOpenDay={onOpenDay} onAskNotes={() => void send(turn.question, "notes", index)} onApply={() => void planAction(index, "apply", turn.agent!.token!)} onUndo={() => void planAction(index, "undo", turn.receipt!.token)} onDismiss={() => setTurns(current => current.map((t, i) => i === index ? { ...t, agent: { ...t.agent!, token: null } } : t))} />}
+          {busy && !turn.error && !turn.reply && !turn.agent && turn.intent !== "greeting" && <div className="chat-progress" role="status"><span className="saving-dot" />{turn.intent ? working[turn.intent] : "Thinking…"}</div>}
+        </article>)}
+        {error && <p className="chat-error" role="alert">{error}</p>}
+        {models && !ready && <div className="chat-help"><p>{error ? "Open Ollama, then try again." : <>Chat needs a free AI model. In a terminal, run <code>ollama pull {models.chat ? "nomic-embed-text" : "qwen3.5:2b-q4_K_M"}</code>, then try again.</>}</p><button className="button secondary" onClick={() => void findModels()}>Try again</button></div>}
+        <div ref={end} className="chat-end" />
       </div>
-      <form className="chat-composer" onSubmit={ask}><label className="sr-only" htmlFor="chat-question">Ask your notes</label><textarea id="chat-question" placeholder={mode !== "notes" ? "Describe your goal, ask for a checklist, or plan existing tasks…" : "Ask something about your notes…"} value={question} maxLength={2000} disabled={busy} rows={3} onChange={(e) => setQuestion(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />{busy ? <button type="button" className="button secondary" onClick={() => void window.notelah!.chatCancel()}><Square size={13} />Stop</button> : <button className="button primary" disabled={applying || !enabled || !question.trim() || !chatModel || !embeddingModel || loadingModels}><Send size={14} />Ask</button>}</form>
-      <div className="chat-footer"><span /><button className="text-button" disabled={busy} onClick={async () => { try { await window.notelah!.chatResetIndex(); setError("Search index cleared."); } catch (e) { setError((e as Error).message); } }}>Rebuild search index</button></div>
-    </>}
-    <Modal open={!!source} onOpenChange={(open) => !open && setSource(null)} title={source?.note.title ?? "Source"} className="note-editor-modal">{source && <><p className="chat-source-label">Retrieved passage{source.passage.sectionHeading ? ` · ${source.passage.sectionHeading}` : ""}{source.passage.page ? ` · PDF page ${source.passage.page}` : ""}</p><pre className="chat-source-preview">{source.passage.text}</pre>{source.note.file?.extension === "pdf" ? <button className="button secondary" onClick={async () => { try { await window.notelah!.openNoteFile(source.note.id); } catch (e) { setError((e as Error).message); } }}>Open PDF<ArrowUpRight size={14} /></button> : <details className="chat-sources"><summary>Current note contents</summary><pre className="chat-source-preview">{source.note.body}</pre></details>}</>}</Modal>
+      <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); if (blocked || !question.trim()) return; setQuestion(""); void send(question.trim()); }}>
+        <textarea ref={input} aria-label="Message" placeholder="Ask about your notes, or say what you need to do" value={question} maxLength={2000} rows={1} onChange={(e) => setQuestion(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
+        {busy ? <button key="stop" type="button" className="chat-send" aria-label="Stop" title="Stop" onClick={() => void window.notelah!.chatCancel()}><Square size={14} /></button> : <button key="send" className="chat-send" aria-label="Send" title="Send" disabled={blocked || !question.trim()}><ArrowUp size={18} /></button>}
+      </form>
+    </div>}
+    <Modal open={!!source} onOpenChange={(open) => !open && setSource(null)} title={source?.note.title ?? "Source"} className="note-editor-modal">{source && <>{source.passage.page && <p className="chat-source-label">PDF page {source.passage.page}</p>}<pre className="chat-source-preview">{source.passage.text}</pre>{source.note.file?.extension === "pdf" && <button className="button secondary" onClick={async () => { try { await window.notelah!.openNoteFile(source.note.id); } catch (e) { setError((e as Error).message); } }}>Open PDF<ArrowUpRight size={14} /></button>}</>}</Modal>
   </>;
 }

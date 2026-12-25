@@ -257,7 +257,7 @@ If you want to see a chunking or embedding change **in the app**, also change `s
 
 ## RAG and the planning agent
 
-| | Ask my notes (RAG) | Plan my day / Break down a goal (agent) |
+| | A question about your notes (RAG) | A plan or a goal (agent) |
 | --- | --- | --- |
 | Who picks the next step | The code; always the same steps | The model, from the tools it is allowed |
 | Model calls | One to answer, plus one for some follow-ups | Several, up to a limit |

@@ -47,21 +47,21 @@ export function parseAgentAction(content: string) {
   return result;
 }
 
-export function breakdownToolFormat(allowed: string[]) {
+export function breakdownToolFormat(allowed: string[], limit = 6) {
   return { type: "object", additionalProperties: false, required: ["tool", "query", "summary", "drafts", "firstReason", "assumptions"], properties: {
     tool: { type: "string", enum: allowed }, query: { type: "string", maxLength: 300 }, summary: { type: "string", maxLength: 1000 },
-    drafts: { type: "array", maxItems: allowed.includes("propose_tasks") ? 6 : 0, items: { type: "object", additionalProperties: false, required: ["title", "note"], properties: { title: { type: "string", minLength: 1, maxLength: 160 }, note: { type: "string", maxLength: 700 } } } },
+    drafts: { type: "array", maxItems: allowed.includes("propose_tasks") ? Math.min(6, limit) : 0, items: { type: "object", additionalProperties: false, required: ["title", "note"], properties: { title: { type: "string", minLength: 1, maxLength: 160 }, note: { type: "string", maxLength: 700 } } } },
     firstReason: { type: "string", maxLength: 300 },
     assumptions: { type: "array", maxItems: 5, items: { type: "string", maxLength: 200 } },
   } };
 }
 
-export function agentToolFormat(allowed: string[], taskIds: string[], minutes: number) {
+export function agentToolFormat(allowed: string[], taskIds: string[], minutes: number, limit = 8) {
   return { type: "object", additionalProperties: false, required: ["tool", "query", "taskId", "summary", "items", "drafts", "firstReason", "assumptions"], properties: {
     tool: { type: "string", enum: allowed }, query: { type: "string", maxLength: 300 },
-    drafts: breakdownToolFormat(allowed).properties.drafts, firstReason: breakdownToolFormat(allowed).properties.firstReason, assumptions: breakdownToolFormat(allowed).properties.assumptions,
+    drafts: breakdownToolFormat(allowed, limit).properties.drafts, firstReason: breakdownToolFormat(allowed).properties.firstReason, assumptions: breakdownToolFormat(allowed).properties.assumptions,
     taskId: { type: "string", enum: ["", ...taskIds] }, summary: { type: "string", maxLength: 1000 },
-    items: { type: "array", maxItems: Math.min(8, taskIds.length), items: { type: "object", additionalProperties: false, required: ["taskId", "minutes", "reason"], properties: {
+    items: { type: "array", maxItems: Math.min(limit, taskIds.length), items: { type: "object", additionalProperties: false, required: ["taskId", "minutes", "reason"], properties: {
       taskId: taskIds.length ? { type: "string", enum: taskIds } : { type: "string" }, minutes: { type: "integer", minimum: 5, maximum: minutes }, reason: { type: "string", minLength: 1, maxLength: 400 },
     } } },
   } };

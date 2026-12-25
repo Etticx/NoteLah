@@ -10,7 +10,7 @@ import type { FileContents } from "./library";
 import { localDate } from "../src/lib/dates";
 import { RagService, ragRequestSchema } from "./rag";
 import { PdfViewer } from "./pdf-viewer";
-import { AgentService, agentRequestSchema } from "./agent";
+import { AgentService, agentRequestSchema, routeRequestSchema } from "./agent";
 import { dueReminders } from "./reminders";
 
 protocol.registerSchemesAsPrivileged([{ scheme: "notelah", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
@@ -106,6 +106,7 @@ else {
       }
       // Long inference jobs must not block workspace saves or cancellation.
       ipcMain.handle("chat:models", (event) => { trusted(event); return rag.models(); });
+      ipcMain.handle("chat:route", (event, argument) => { trusted(event); if (rag.status.busy) throw new Error("Stop the current search first."); return agent.route(routeRequestSchema.parse(argument)); });
       ipcMain.handle("chat:ask", async (event, argument) => { trusted(event); const request = ragRequestSchema.parse(argument); await queue; if (agent.status.busy) throw new Error("Stop the planner first."); return rag.ask(request); });
       ipcMain.handle("chat:status", (event) => { trusted(event); return agent.status.busy ? agent.status : rag.status; });
       ipcMain.handle("chat:cancel", (event) => { trusted(event); agent.cancel(); rag.cancel(); });

@@ -8,7 +8,7 @@ import { RagService } from "../electron/rag";
 import { bm25, contextBytes, cosine, fuse, rankCandidates, selectContext, type Chunk } from "../electron/retrieval";
 import { createFolder, createNote } from "../src/lib/model";
 import { normalizedText, structuredChunks, pdfPageText } from "../electron/chunking";
-import { needsConversation, resolveQuestion } from "../electron/query";
+import { needsConversation, resolveQuestion, routeMessage } from "../electron/query";
 import { answerMessages, checkedAnswer, promptBytes } from "../electron/answer";
 
 const wasm = path.resolve("node_modules/sql.js/dist/sql-wasm.wasm");
@@ -268,4 +268,22 @@ test("a planner search with a similarity minimum leaves out notes on another top
     await f.store.save({ ...f.store.load(), notes: [createNote("groceries", "groceries", null)] });
     assert.deepEqual(await search("SDC", 0.62), [], "Nothing related means no passages, not the nearest unrelated one");
   } finally { await f.cleanup(); }
+});
+
+test("chat sends clear questions and goals to the right place without a model, and asks the model about the rest", async () => {
+  const model = new FakeOllama(); let calls = 0, reply = JSON.stringify({ intent: "plan" });
+  model.request = async () => { calls++; return { message: { content: reply } }; };
+  const route = (message: string) => routeMessage(model, "chat", message, null, new AbortController().signal);
+  assert.equal(await route("When is the hackathon deadline?"), "notes");
+  assert.equal(await route("what tasks do I need for my report"), "breakdown");
+  assert.equal(calls, 0);
+  for (const message of ["What should I do first today?", "what next", "plan my day", "which task is most important"]) assert.equal(await route(message), "plan");
+  assert.equal(calls, 3);
+  const afterList = { message: "finish my report", intent: "breakdown" as const };
+  assert.equal(await routeMessage(model, "chat", "add one for references", afterList, new AbortController().signal), "change");
+  assert.equal(calls, 3);
+  reply = JSON.stringify({ intent: "greeting" }); assert.equal(await route("thanks"), "greeting"); assert.equal(await route("buy a birthday gift for mom"), "breakdown");
+  reply = JSON.stringify({ intent: "delete" }); assert.equal(await route("hmm"), "notes", "An unusable reply only searches notes");
+  const stopped = AbortSignal.abort(); model.request = async () => { throw new Error("aborted"); };
+  await assert.rejects(routeMessage(model, "chat", "hmm", null, stopped));
 });

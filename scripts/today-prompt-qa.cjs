@@ -18,11 +18,11 @@ const fs = require('node:fs/promises'), path = require('node:path'), assert = re
     await page.waitForFunction(() => !!document.querySelector('.agent-plan') || !!document.querySelector('.chat-turn .chat-error') || !!document.querySelector('.chat-error'), null, { timeout: 240000 });
     console.log('Reply:', (await page.locator('.chat-conversation').innerText()).slice(0, 600));
     assert.equal(await page.locator('.chat-turn').count(), 1, 'The goal must be sent exactly once');
-    assert.equal(await page.getByLabel('Chat mode', { exact: true }).inputValue(), 'breakdown');
     const count = await page.locator('.agent-items li').count(); assert.ok(count >= 1 && count <= 6);
     const titles = await page.locator('.agent-items li > strong').allTextContents();
-    assert.ok((await page.locator('.agent-first').textContent()).startsWith(`Start with: ${titles[0]}`));
-    await page.getByRole('button', { name: 'Add tasks', exact: true }).click();
+    assert.equal(await page.locator('.agent-first > strong').textContent(), titles[0]);
+    await page.getByRole('button', { name: 'Add to today', exact: true }).click();
+    await page.getByRole('button', { name: 'Show today', exact: true }).click();
     await page.getByRole('heading', { name: /^Today/ }).waitFor();
     const after = (await page.evaluate(() => window.notelah.load())).state;
     const day = await page.getByLabel('Choose a day', { exact: true }).inputValue();

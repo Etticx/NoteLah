@@ -4,7 +4,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { DatabaseStore } from "../electron/database";
 import { createTask, emptyWorkspace, exportBundle, parseImport, tasksCSV, workspaceSchema } from "../src/lib/model";
-import { localDate, shiftDay, completionDay } from "../src/lib/dates";
+import { localDate, shiftDay, completionDay, minutesIn, planDayIn, relativeDay } from "../src/lib/dates";
 
 const wasm = path.resolve("node_modules/sql.js/dist/sql-wasm.wasm");
 async function temporaryStore() {
@@ -217,4 +217,13 @@ test("encryption at rest seals the database and automatic backups, keeps manual 
     assert.ok(!isSealed(await fs.readFile(withoutCipher.databasePath)), "A failed encrypted save leaves the old file");
     withoutCipher.close(); await cleanup(withoutCipher.directory);
   } finally { store.close(); await cleanup(directory); }
+});
+
+test("chat reads the time and day the user mentions", () => {
+  assert.equal(minutesIn("i have 1.5 hours"), 90); assert.equal(minutesIn("a 60-minute plan"), 60); assert.equal(minutesIn("ada 2 jam"), 120);
+  assert.equal(minutesIn("plan my day"), 240); assert.equal(minutesIn("20 hours"), 480); assert.equal(minutesIn("read 5 marketing papers"), 240);
+  const today = "2026-12-31";
+  assert.equal(planDayIn("plan tomorrow", today), "2027-01-01"); assert.equal(planDayIn("Plan my day for tomorrow", today), "2027-01-01");
+  for (const text of ["Plan my day, slides are due tomorrow", "plan for tomorrow's exam", "finish the report"]) assert.equal(planDayIn(text, today), today);
+  assert.equal(relativeDay(today, today), "today"); assert.equal(relativeDay("2027-01-01", today), "tomorrow"); assert.match(relativeDay("2027-01-04", today), /4 January/);
 });

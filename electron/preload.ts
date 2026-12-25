@@ -6,6 +6,7 @@ const api: DesktopAPI = {
   agentApply: (token) => ipcRenderer.invoke("agent:apply", token),
   agentUndo: (token) => ipcRenderer.invoke("agent:undo", token),
   chatModels: () => ipcRenderer.invoke("chat:models"),
+  chatRoute: (request) => ipcRenderer.invoke("chat:route", request),
   chatAsk: (request) => ipcRenderer.invoke("chat:ask", request),
   chatStatus: () => ipcRenderer.invoke("chat:status"),
   chatCancel: () => ipcRenderer.invoke("chat:cancel"),

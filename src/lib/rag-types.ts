@@ -4,3 +4,4 @@ export type RagTrace = { originalQuestion: string; searchQuestion: string; keywo
 export type RagReply = { answer: string; sources: RagSource[]; warnings: string[]; indexedChunks: number; kind: "answer" | "inference" | "insufficient" | "clarification"; trace: RagTrace };
 export type RagStatus = { busy: boolean; message: string; completed: number; total: number };
 export type RagRequest = { question: string; folderId: string | null; chatModel: string; embeddingModel: string; history: { question: string; answer: string }[] };
+export type ChatIntent = "notes" | "plan" | "breakdown" | "greeting" | "change";

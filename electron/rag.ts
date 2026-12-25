@@ -258,7 +258,7 @@ export class RagService {
   }
   private async generate(request: RagRequest, searchQuestion: string, sources: RagReply["sources"], signal: AbortSignal) {
     const response = await this.ollama.request("chat", {
-      model: request.chatModel, stream: false, think: false, keep_alive: "0", format: answerFormat(sources, request.question),
+      model: request.chatModel, stream: false, think: false, keep_alive: "2m", format: answerFormat(sources, request.question),
       options: { temperature: 0.1, num_ctx: 8192, num_predict: 800 },
       messages: answerMessages(request.question, searchQuestion, sources),
     }, signal);
