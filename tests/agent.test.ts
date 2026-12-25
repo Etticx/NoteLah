@@ -502,3 +502,16 @@ test("sorting a message refuses a model that is not installed and local", async 
     assert.equal(await f.agent.route({ message: "when is it due", chatModel: "chat", previous: null }), "notes");
   } finally { await f.cleanup(); }
 });
+
+test("a day plan whose lookup was rejected must propose next instead of repeating the lookup", async () => {
+  const f = await setup();
+  try {
+    await f.store.save({ ...f.store.load(), tasks: f.store.load().tasks.map((task) => ({ ...task, note: "Start with the survey" })) });
+    f.llm.actions = [tool("list_tasks"), tool("get_task", { taskId: "" }), f.propose()];
+    const reply = await f.agent.plan({ ...f.request, question: "Plan my day, I have 2 hours", intent: "plan" });
+    assert.equal(reply.kind, "plan");
+    const last = f.llm.prompts.at(-1) as { format: { properties: { tool: { enum: string[] }; items: { minItems: number } } }; messages: { content: string }[] };
+    assert.deepEqual(last.format.properties.tool.enum, ["propose_plan"]); assert.equal(last.format.properties.items.minItems, 1);
+    assert.doesNotMatch(last.messages.at(-1)!.content, /get_task|search_notes/);
+  } finally { await f.cleanup(); }
+});
