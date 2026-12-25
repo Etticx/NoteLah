@@ -1,74 +1,76 @@
-# What is NoteLah
+<div align="center">
 
-NoteLah's original code is available under the [MIT License](LICENSE). Third-party components retain their own licences. See [third-party notices](THIRD_PARTY_NOTICES.md), [privacy and storage](PRIVACY.md), [AI and usage limitations](DISCLAIMER.md), and [contribution guidelines](CONTRIBUTING.md). The software is provided as-is; keep independent backups and verify AI answers against their sources.
+<img src="docs/images/logo.svg" width="96" alt="NoteLah logo">
 
-Maintainers: follow the [public release checklist](docs/OPEN_SOURCE_RELEASE.md) before publishing source or executable releases.
+# NoteLah
 
-It is a personal project intended to solve my daily problem, usually i have tons to do and i didn't jot it down. Thus,
-i forgot. So this app helps track my task and give some sense of accomplishment on the profile page when we have the
-box with green and greener thing. similar like token used haha.
+**Jot it down lah, before you forget.**
 
-## Learning goals
+Tasks, notes and a private AI helper in one Windows app. No account, no cloud.
 
-I also built NoteLah to learn retrieval-augmented generation (RAG) through a working application. Its local Chat implements document extraction, section-aware chunking, embeddings, hybrid retrieval using BM25 and vector similarity, reciprocal rank fusion (RRF), and answers with source references through Ollama. The project lets me explore retrieval quality, evaluate results, and understand the limitations of small local models. Implementation details and learning notes are in [docs/RAG.md](docs/RAG.md).
+[Install](#install) · [Privacy](PRIVACY.md) · [How the AI works](docs/RAG.md)
 
-The desktop Chat also includes a bounded agent: it can inspect unfinished tasks, search notes, propose a day plan, or break a goal into suggested new tasks. Task additions and date changes require explicit approval. See [agent implementation and safeguards](docs/AGENT.md).
+<img src="docs/images/today.png" width="820" alt="Today page with the week, a to-do list and finished tasks">
 
-## Use the Windows app
+</div>
 
-Open `outputs/NoteLah-0.1.0.exe`. A build copy also lives in `release/`. This is a portable Windows application; Node.js and a web server are not needed to use it. The first launch opens a blank workspace. The optional sample workspace is a temporary demonstration and never changes your own saved data.
+## Ask what to do first
 
-To pin NoteLah to the Windows taskbar, keep the portable `.exe` in a permanent folder, open it, then right-click its taskbar icon and choose **Pin to taskbar**. If you pinned an older build and Windows says the executable is missing, unpin that shortcut and pin again after opening the updated build. Moving or renaming the portable `.exe` also requires pinning again.
+Chat reads your tasks and notes, suggests where to start, and links its answers to the note they came from. Nothing is added until you say yes.
 
-- **Today:** add tasks, keep notes, choose dates, complete work, and bring unfinished tasks forward.
-- **Quick add:** press **Ctrl+Shift+Space** anywhere in Windows to add a task to Today without opening NoteLah. Closing the window keeps NoteLah in the tray so quick add and reminders keep working; choose **Quit** from the tray icon to close it.
-- **Reminders and repeats:** in a task's editor, set a reminder time for a Windows notification, or repeat it every day, week, or month. Completing a repeating task schedules the next one. Reminders show only while NoteLah is running.
-- **Calendar:** a month view of planned and finished tasks; choose a day to open it.
-- **Later:** capture ideas without choosing a date, then schedule them when ready.
-- **Notes:** create folders and written notes, import `.txt`, `.md`, and PDF files, search the library, and move notes between folders. Text imports have a read-only text preview; PDFs open in NoteLah’s built-in viewer. Chat extracts PDF text with page references for local AI search.
-- **My profile:** edit your name and bio, see completed work, and click a day in the green activity grid to revisit it.
-- **Settings:** choose the start of the week, manage backups, restore, export, and optionally encrypt data on this laptop (see [privacy and storage](PRIVACY.md)).
+<img src="docs/images/chat.png" width="820" alt="Chat answering a question from a note, then suggesting an order for today's tasks">
 
-Written notes and folder information are stored in `%APPDATA%\NoteLah\notelah.sqlite`. Imported originals are copied into `%APPDATA%\NoteLah\files` using content-based filenames, so moving your source files does not break the library. Settings shows the exact folder and imported-file usage. The first upgrade saves a recovery copy of the old database before adding Notes.
+## See your effort add up
 
-Use **Create backup** or **Export JSON** to make a complete copy, including imported files. Copying only the live database file does not include those external copies. Old task-only backups still restore. Deleting a folder moves its notes into Inbox; deleting a note removes its managed copy when nothing else uses it, while your original source file and existing complete backups are kept.
+Finish tasks and watch your year turn green, then greener.
 
-Import limits: UTF-8 `.txt`/`.md` up to 1 MB each, PDFs up to 20 MB each, 10 files per import, and 50 MB of distinct imported files in the library. Backups are limited to 100 MB. The browser version supports written notes and folders; importing documents and restoring backups containing them requires the Windows app.
+<img src="docs/images/profile.png" width="820" alt="Profile page with a green activity grid">
 
+## Keep notes close
 
-## Develop
+Write notes or import PDF, Markdown and text files, then sort them into folders.
 
-Requires Node.js 22.12 or newer and npm.
+<img src="docs/images/notes.png" width="820" alt="Notes page with folders and note cards">
 
-```sh
+## Also inside
+
+- **Quick add:** press `Ctrl+Shift+Space` anywhere in Windows
+- **Reminders and repeating tasks**
+- **Calendar**, plus a **Later** list for undated ideas
+- **Backups**, and optional encryption
+
+## Install
+
+You need Windows, [Git](https://git-scm.com/downloads) and [Node.js](https://nodejs.org) 22.12 or newer.
+
+**1. Build the app.** In Command Prompt:
+
+```bat
+git clone https://github.com/Etticx/NoteLah.git
+cd NoteLah
 npm ci
-npm run dev
-```
-
-Open the local URL printed by Next.js. All fonts are bundled locally.
-
-```sh
-npm run typecheck
-npm test
-npm run build
-npm run preview
-npm run desktop
 npm run package:win
 ```
 
-`desktop` builds the Next.js static export and opens it in Electron. `package:win` builds the portable Windows executable in `release/`. Development and packaging require downloading open-source dependencies; the packaged application runs offline.
+**2. Open it.** Run `release\NoteLah-0.1.0.exe`. You can move this file anywhere. It is unsigned, so Windows may show a warning.
 
-The desktop app is intended for one person on one laptop. Chat implements local hybrid RAG (BM25 + vector similarity + reciprocal rank fusion) and a day-planning agent using Ollama. Cloud synchronization is not implemented. The Windows build is unsigned.
+**3. Turn on Chat (optional).** Install [Ollama](https://ollama.com/download), then download the two free models (about 2.2 GB):
 
-Open-source acknowledgments are in `THIRD_PARTY_NOTICES.md`. Dependency versions are locked in `package-lock.json`.
+```bat
+ollama pull qwen3.5:2b-q4_K_M
+ollama pull nomic-embed-text
+```
 
+Everything except Chat and task suggestions works without this step.
 
-### Local Chat
+> The AI is a small model running on your laptop. It can miss details or get things wrong, so check the linked note.
 
-Open **Chat** in the Windows app and type. There is one message box and nothing to set up: ask about your notes ("what does my supervisor want?"), ask what to do ("what should I do first today?", "plan my day, I have 2 hours"), or say what you need to get done ("finish my report"). NoteLah works out which kind of message it is.
+## Develop
 
-A suggested list starts with the task to do first. Reply to change it ("make it shorter", "just give me 2", "add one for references"). Nothing is saved until you click **Add to today** or type "add it"; a complete backup is made first, and **Undo** works until you change something else. No web browsing is performed. See [agent details and limitations](docs/AGENT.md).
+`npm run dev` starts the browser version, `npm run desktop` opens the Windows app, and `npm test` runs the tests. See [contributing](CONTRIBUTING.md), the [AI planner](docs/AGENT.md) and [notes storage](docs/NOTES_STORAGE.md).
 
-Ollama must be running with `qwen3.5:2b-q4_K_M` for answers and `nomic-embed-text:latest` for search (`ollama pull nomic-embed-text`). If those are missing, the first installed local chat and embedding models are used. Models are downloaded once; inference uses only `127.0.0.1:11434`. Cloud models are excluded. A model stays loaded for two minutes after a reply so the next one is quicker.
+## About
 
-Answers about your notes have clickable source numbers, and guesses are labelled. Stop cancels the current reply. Chat history lasts only for the app session. The derived `%APPDATA%\NoteLah\search-index.sqlite` is separate from the notes database and is not included in backups; rebuild it from **Settings, Chat search**. Scanned PDFs need OCR, which is not included. See [RAG implementation and learning notes](docs/RAG.md).
+I kept forgetting what I had to do, so I built NoteLah. It is also how I'm learning retrieval-augmented generation (RAG).
+
+[MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [AI limits](DISCLAIMER.md)
