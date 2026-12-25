@@ -5,24 +5,25 @@ import path from "node:path";
 import { DatabaseStore } from "../electron/database";
 import { Ollama } from "../electron/ollama";
 import { RagService } from "../electron/rag";
-import { bm25, chunkText, cosine, fuse, retrieve, type Chunk } from "../electron/retrieval";
+import { bm25, contextBytes, cosine, fuse, rankCandidates, selectContext, type Chunk } from "../electron/retrieval";
 import { createFolder, createNote } from "../src/lib/model";
 import { normalizedText, structuredChunks, pdfPageText } from "../electron/chunking";
 import { needsConversation, resolveQuestion } from "../electron/query";
 import { answerMessages, checkedAnswer, promptBytes } from "../electron/answer";
-import { contextBytes, rankCandidates, selectContext } from "../electron/retrieval";
 
 const wasm = path.resolve("node_modules/sql.js/dist/sql-wasm.wasm");
 const chunk = (id: string, text: string, vector = [1, 0]): Chunk => ({ id, text, title: id, vector, noteId: id, folderId: null, page: null, sectionHeading: null, chunkIndex: 0, startOffset: 0, endOffset: text.length });
+const retrieved = (chunks: Chunk[], question: string, vector: number[]) => selectContext(chunks, rankCandidates(chunks, question, vector).candidates);
 
 test("chunking bounds and overlap preserve long documents, Unicode, and the final passage", () => {
-  const text = "A useful passage about submissions. ".repeat(100) + "FINAL_MARKER";
-  const chunks = chunkText(text, 200, 30);
+  const text = "A useful passage about submissions 知识. ".repeat(100) + "FINAL_MARKER";
+  const chunks = structuredChunks([{ text, page: null }], 200, 30);
   assert.ok(chunks.length > 10);
-  assert.ok(chunks.every((text) => text.length <= 200));
-  assert.ok(chunks.at(-1)!.endsWith("FINAL_MARKER"));
-  assert.deepEqual(chunkText(" \n "), []);
-  assert.throws(() => chunkText("text", 10, 10));
+  assert.ok(chunks.every((chunk) => chunk.text.length <= 200));
+  assert.ok(chunks.slice(1).every((chunk, i) => chunk.startOffset < chunks[i].endOffset));
+  assert.ok(chunks.at(-1)!.text.endsWith("FINAL_MARKER"));
+  assert.deepEqual(structuredChunks([{ text: " \n ", page: null }]), []);
+  assert.throws(() => structuredChunks([{ text: "text", page: null }], 10, 10));
 });
 
 test("BM25 matches exact identifiers, vector search adds semantic candidates, and RRF rewards agreement", () => {
@@ -33,7 +34,7 @@ test("BM25 matches exact identifiers, vector search adds semantic candidates, an
   assert.equal(fuse([{ id: "a" }, { id: "a" }], []).length, 1);
   assert.ok(Math.abs(cosine([1, 0], [1, 0]) - 1) < 1e-10);
   assert.throws(() => cosine([1], [1, 2]));
-  const selected = retrieve(chunks, "SDC", [1, 0]);
+  const selected = retrieved(chunks, "SDC", [1, 0]);
   assert.ok(selected.some((source) => source.id === "c" && source.bm25Rank === null));
   assert.ok(!selected.some((source) => source.id === "d"));
   assert.ok(selected.every((source) => !("vector" in source)));
@@ -209,7 +210,7 @@ test("independent questions exclude previous questions and answers; real follow-
 });
 
 test("answer validation distinguishes inference, abstains, and rejects fabricated or missing citations", () => {
-  const sources = retrieve([chunk("a", "A degree in Information Systems.")], "degree", [1, 0]);
+  const sources = retrieved([chunk("a", "A degree in Information Systems.")], "degree", [1, 0]);
   assert.equal(checkedAnswer(JSON.stringify({ claims: [{ text: "You study Information Systems.", sources: [1] }], kind: "answer" }), sources).kind, "answer");
   assert.match(checkedAnswer(JSON.stringify({ claims: [{ text: "Your strengths suggest software development.", sources: [1] }], kind: "inference" }), sources).answer, /^Inference/);
   assert.equal(checkedAnswer(JSON.stringify({ claims: [{ text: "Unsupported answer", sources: [] }], kind: "answer" }), sources).kind, "insufficient");
@@ -255,4 +256,16 @@ test("evaluation metrics count Recall@k per relevant label and reciprocal rank o
   assert.equal(reciprocalRank(ranked, ["c:z"]), 0.25);
   assert.equal(reciprocalRank(ranked, ["missing"]), 0);
   assert.equal(mean([1, 0, 0.5]), 0.5); assert.equal(mean([]), 0);
+});
+
+test("a planner search with a similarity minimum leaves out notes on another topic", async () => {
+  const f = await setup();
+  try {
+    await f.store.save({ ...f.store.load(), notes: [createNote("SDC", "Submit a prototype.", null), createNote("groceries", "groceries for the SDC dinner", null)] });
+    const search = async (question: string, minSimilarity?: number) => (await f.rag.search({ question, folderId: null, embeddingModel: "embed", minSimilarity }, new AbortController().signal)).sources.map(source => source.title);
+    assert.deepEqual((await search("SDC")).sort(), ["SDC", "groceries"]);
+    assert.deepEqual(await search("SDC", 0.62), ["SDC"]);
+    await f.store.save({ ...f.store.load(), notes: [createNote("groceries", "groceries", null)] });
+    assert.deepEqual(await search("SDC", 0.62), [], "Nothing related means no passages, not the nearest unrelated one");
+  } finally { await f.cleanup(); }
 });
