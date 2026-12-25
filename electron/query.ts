@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { wantsTaskBreakdown } from "./agent-tools";
+import { movesTo } from "../src/lib/dates";
 import type { Ollama } from "./ollama";
 import type { ChatIntent, RagRequest } from "../src/lib/rag-types";
 
@@ -19,7 +20,10 @@ const namesTopic = (question: string) => question.toLowerCase().replace(/\b(?:wh
 export type ResolvedQuestion = { question: string; rewritten: boolean; clarification: string | null };
 const resolutionSchema = z.object({ question: z.string().trim().min(1).max(2000), needsClarification: z.boolean() });
 export async function resolveQuestion(ollama: Ollama, request: RagRequest, signal: AbortSignal): Promise<ResolvedQuestion> {
-  if (!needsConversation(request.question)) return { question: request.question, rewritten: false, clarification: null };
+  // In "explain 2nf and 3nf and why they matter", "they" points back inside the question, so an earlier topic must not be mixed in.
+  const [head, ...rest] = request.question.split(/\band (?=(?:why|how|what|when|is|are|does|do)\b)|[,;]/i);
+  const complete = rest.length > 0 && namesTopic(head) && !needsConversation(head) && !/\b(?:he|she|him|his|her|hers|dia|tu|itu)\b/i.test(request.question);
+  if (complete || !needsConversation(request.question)) return { question: request.question, rewritten: false, clarification: null };
   const clarification = "Which one do you mean?";
   const unresolved = namesTopic(request.question) ? null : clarification;
   if (!request.history.length) return { question: request.question, rewritten: false, clarification: unresolved };
@@ -62,9 +66,10 @@ export async function routeMessage(ollama: Ollama, model: string, message: strin
   // Only a list can be changed. After one, the old topic is left out, because it pulled unrelated questions into another plan.
   const afterList = !!previous && ["plan", "breakdown", "change"].includes(previous.intent);
   if (afterList && /^(?:pls |please |can you |ok )?(?:and |also |tolong )?(?:add|include|remove|delete|drop|swap|replace|change|make it|put|move|shorter|too (?:many|long)|just give me|give me (?:only |just )?(?:\d|one|two|three)|only\b(?!.*\?)|tambah|buang|kurangkan|pendekkan)\b/i.test(message.trim())) return "change";
+  if (afterList && movesTo(message)) return "change";
   if (wantsTaskBreakdown(message)) return "breakdown";
   if (afterList && /^\W*(?:do|start with)\b.*\bfirst\W*$/i.test(message)) return "change";
-  if (/^what'?s? next\b|^i (?:only |just )?(?:have|got) (?:only |just )?[\w. ]{1,12}(?:minutes?|mins?|hours?|hrs?|jam)\W*$|\bmore urgent\b/i.test(message.trim())) return "plan";
+  if (/^what'?s? next\b|^i (?:only |just )?(?:have|got) (?:only |just )?[\w. -]{1,14}(?:minutes?|mins?|hours?|hrs?|jam)\W*$|\bmore urgent\b/i.test(message.trim())) return "plan";
   // "Plan a trip" is a goal; "plan my day" or "plan a 60-minute day" arranges existing tasks.
   if (/^(?:help me )?plan an? (?!\d|day\b)/i.test(message.trim())) return "breakdown";
   if (asksForFacts(message)) return "notes";

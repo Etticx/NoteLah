@@ -4,7 +4,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { DatabaseStore } from "../electron/database";
 import { createTask, emptyWorkspace, exportBundle, parseImport, tasksCSV, workspaceSchema } from "../src/lib/model";
-import { localDate, shiftDay, completionDay, minutesIn, planDayIn, relativeDay } from "../src/lib/dates";
+import { localDate, shiftDay, completionDay, minutesIn, movesTo, planDayIn, relativeDay } from "../src/lib/dates";
 
 const wasm = path.resolve("node_modules/sql.js/dist/sql-wasm.wasm");
 async function temporaryStore() {
@@ -222,10 +222,16 @@ test("encryption at rest seals the database and automatic backups, keeps manual 
 test("chat reads the time and day the user mentions", () => {
   assert.equal(minutesIn("i have 1.5 hours"), 90); assert.equal(minutesIn("a 60-minute plan"), 60); assert.equal(minutesIn("ada 2 jam"), 120);
   assert.equal(minutesIn("plan my day"), 240); assert.equal(minutesIn("20 hours"), 480); assert.equal(minutesIn("read 5 marketing papers"), 240);
-  for (const [text, minutes] of [["i have half an hour", 30], ["two hours", 120], ["1h30m", 90], ["setengah jam je", 30], ["ada sejam", 60], ["one and a half hours", 90], ["an hour", 60]] as const) assert.equal(minutesIn(text), minutes, text);
+  for (const [text, minutes] of [["i have half an hour", 30], ["two hours", 120], ["1h30m", 90], ["setengah jam je", 30], ["ada sejam", 60], ["one and a half hours", 90], ["an hour", 60], ["I have ten minutes", 10], ["forty-five minutes", 45], ["dua puluh minit", 20]] as const) assert.equal(minutesIn(text), minutes, text);
   const today = "2026-12-31";
   assert.equal(planDayIn("plan tomorrow", today), "2027-01-01"); assert.equal(planDayIn("Plan my day for tomorrow", today), "2027-01-01");
-  for (const text of ["what should i do tomorrow", "rancang esok", "esok nak buat apa", "plan tmr"]) assert.equal(planDayIn(text, today), "2027-01-01", text);
-  for (const text of ["finish my lesson plan by tomorrow", "plan my essay due tomorrow", "study for the exam tomorrow", "Plan my day, slides are due tomorrow", "plan for tomorrow's exam", "finish the report"]) assert.equal(planDayIn(text, today), today);
+  for (const text of ["what should i do tomorrow", "rancang esok", "esok nak buat apa", "plan tmr", "Plan a 30-minute study session tomorrow"]) assert.equal(planDayIn(text, today), "2027-01-01", text);
+  for (const text of ["finish my lesson plan by tomorrow", "plan my essay due tomorrow", "study for the exam tomorrow", "plan my slides for the group meeting tomorrow", "Plan my day, slides are due tomorrow", "plan for tomorrow's exam", "finish the report"]) assert.equal(planDayIn(text, today), today);
   assert.equal(relativeDay(today, today), "today"); assert.equal(relativeDay("2027-01-01", today), "tomorrow"); assert.match(relativeDay("2027-01-04", today), /4 January/);
+});
+
+test("a list moves to another day only when the message says so", () => {
+  const today = "2026-12-31";
+  for (const [text, day, only] of [["move this plan to tomorrow", "2027-01-01", true], ["add it to tomorrow", "2027-01-01", true], ["ok add it to today", today, true], ["move it to tomorrow and make it shorter", "2027-01-01", false]] as const) assert.deepEqual(movesTo(text, today), { day, only }, text);
+  for (const text of ["add it", "remove the second", "add one for tomorrow", "add it to tomorrow's class", "what should i do tomorrow"]) assert.equal(movesTo(text, today), null, text);
 });

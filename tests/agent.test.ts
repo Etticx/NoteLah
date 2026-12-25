@@ -6,7 +6,7 @@ import { AgentService } from "../electron/agent";
 import { DatabaseStore } from "../electron/database";
 import { Ollama } from "../electron/ollama";
 import { createNote, createTask } from "../src/lib/model";
-import { firstStep, type AgentReply, type AgentRequest } from "../src/lib/agent-types";
+import { firstStep, proposalRows, type AgentReply, type AgentRequest } from "../src/lib/agent-types";
 import { agentToolFormat, editList, parseAgentAction, selectedGoalDomain, wantsTaskBreakdown } from "../electron/agent-tools";
 
 const tool = (name: string, fields = {}) => ({ tool: name, query: "", taskId: "", summary: "A realistic plan", items: [], ...fields });
@@ -431,6 +431,8 @@ test("list changes with one meaning are made by code; the model only adds a step
     const previous = ["Outline", "Draft", "Proofread"].map((title) => ({ title, note: "Plan the sections" }));
     const change = (request: string) => f.agent.plan({ ...f.request, question: "Finish the report", intent: "breakdown", change: { request, previous } });
     const titles = (reply: AgentReply) => reply.draftTasks?.map((task) => task.title);
+    const careful = await f.agent.plan({ ...f.request, question: "Finish the report", intent: "breakdown", change: { request: "only 2", previous: [{ title: "L".repeat(500), note: "" }, ...previous], assumptions: ["Confirm the citation style"] } });
+    assert.match(careful.draftTasks![1].note, /Confirm the citation style/); assert.equal(careful.draftTasks![0].title.length, 500);
     const two = await change("too many, just give me 2");
     assert.deepEqual(titles(two), ["Outline", "Draft"]); assert.ok(two.token); assert.match(two.draftTasks![0].note, /^Plan the sections/); assert.equal(f.llm.prompts.length, 0);
 
@@ -457,6 +459,21 @@ test("a day plan can be edited by position, says when a task is late, and never 
     const plan = await f.agent.plan({ ...f.request, question: "Plan my day" });
     assert.equal(plan.items[0].taskId, late.id); assert.match(plan.items[0].reason, /planned this for .*18 October/);
     const previous = plan.items.map((item) => ({ title: item.title, note: "", taskId: item.taskId, minutes: item.minutes }));
+    // Adding a step keeps the day plan: one approval schedules the old tasks and creates the new one.
+    f.llm.actions = [tool("list_tasks"), proposeTasks([{ title: "Print the slides", note: "" }])];
+    const mixed = await f.agent.plan({ ...f.request, intent: "plan", change: { request: "add one for printing", previous } });
+    assert.deepEqual(proposalRows(mixed).map((row) => row.title), [...previous.map((task) => task.title), "Print the slides"]);
+    const rows = proposalRows(mixed).map((row) => ({ title: row.title, note: row.note, ...(row.taskId ? { taskId: row.taskId, minutes: row.minutes } : {}) }));
+    const swapped = await f.agent.plan({ ...f.request, intent: "breakdown", change: { request: "put the last one first", previous: rows } });
+    assert.equal(proposalRows(swapped)[0].title, "Print the slides"); assert.equal(firstStep(swapped)?.title, "Print the slides");
+    const before = f.store.load(), applied = await f.agent.apply(swapped.token!);
+    assert.equal(applied.receipt.tasks, 3); assert.equal(applied.state.tasks.length, before.tasks.length + 1);
+    for (const title of proposalRows(swapped).map((row) => row.title)) assert.equal(applied.state.tasks.find((task) => task.title === title)?.plannedDate, f.request.date, title);
+    assert.deepEqual(await f.agent.undo(applied.receipt.token), before);
+    // Less time than the kept tasks need goes back to the planner instead of an over-budget list.
+    f.llm.actions = [tool("list_tasks"), tool("propose_plan", { items: [{ taskId: late.id, minutes: 5, reason: "Fits" }] })];
+    const tight = await f.agent.plan({ ...f.request, minutes: 5, change: { request: "only 2, 5m", previous } });
+    assert.ok(tight.items.reduce((sum, item) => sum + item.minutes, 0) <= 5);
     const edited = await f.agent.plan({ ...f.request, change: { request: "remove the second", previous } });
     assert.equal(edited.kind, "plan"); assert.deepEqual(edited.items.map((item) => item.taskId), [late.id]);
     await assert.rejects(f.agent.plan({ ...f.request, change: { request: "only 1", previous: [{ title: "Invented", note: "", taskId: crypto.randomUUID() }] } }), /unavailable/);
@@ -474,6 +491,14 @@ test("a day plan can be edited by position, says when a task is late, and never 
 test("editList understands positions, counts and names, and leaves the rest to the model", () => {
   const list = ["Outline", "Draft chapter", "Check references", "Submit"].map((title) => ({ title }));
   const result = (request: string) => editList(list, request)?.map((task) => task.title[0]).join("") ?? null;
-  for (const [request, expected] of [["remove the second", "OCS"], ["remove the last one", "ODC"], ["delete 1 and 3", "DS"], ["drop the first two", "CS"], ["buang yang terakhir", "ODC"], ["remove the references one", "ODS"], ["only 2", "OD"], ["just the first one", "O"], ["put the last one first", "SODC"], ["swap 1 and 2", "DOCS"], ["do the references first", "CODS"],
+  for (const [request, expected] of [["remove the second", "OCS"], ["remove the last one", "ODC"], ["delete 1 and 3", "DS"], ["drop the first two", "CS"], ["buang yang terakhir", "ODC"], ["remove the references one", "ODS"], ["only 2", "OD"], ["just the first one", "O"], ["put the last one first", "SODC"], ["swap 1 and 2", "DOCS"], ["do the references first", "CODS"], ["put the last one after the first", "OSDC"], ["move the first before the third", "DOCS"], ["move this plan to tomorrow", "ODCS"], ["remove the second and add a conclusion", null], ["only 2 and rename the first, then remove the last", null],
     ["make it shorter", null], ["add 2 more", null], ["make it 30 minutes", null], ["remove the hard one", null], ["make it easier", null]] as const) assert.equal(result(request), expected, request);
+});
+
+test("sorting a message refuses a model that is not installed and local", async () => {
+  const f = await setup();
+  try {
+    await assert.rejects(f.agent.route({ message: "hello", chatModel: "someone:cloud", previous: null }), /installed local/);
+    assert.equal(await f.agent.route({ message: "when is it due", chatModel: "chat", previous: null }), "notes");
+  } finally { await f.cleanup(); }
 });

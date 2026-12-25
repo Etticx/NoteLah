@@ -67,7 +67,7 @@ Open-source acknowledgments are in `THIRD_PARTY_NOTICES.md`. Dependency versions
 
 Open **Chat** in the Windows app and type. There is one message box and nothing to set up: ask about your notes ("what does my supervisor want?"), ask what to do ("what should I do first today?", "plan my day, I have 2 hours"), or say what you need to get done ("finish my report"). NoteLah works out which kind of message it is.
 
-A suggested list starts with the task to do first. Reply to change it ("make it shorter", "just give me 2", "add one for references"). Nothing is saved until you click **Add to today**; a complete backup is made first, and **Undo** works until you change something else. No web browsing is performed. See [agent details and limitations](docs/AGENT.md).
+A suggested list starts with the task to do first. Reply to change it ("make it shorter", "just give me 2", "add one for references"). Nothing is saved until you click **Add to today** or type "add it"; a complete backup is made first, and **Undo** works until you change something else. No web browsing is performed. See [agent details and limitations](docs/AGENT.md).
 
 Ollama must be running with `qwen3.5:2b-q4_K_M` for answers and `nomic-embed-text:latest` for search (`ollama pull nomic-embed-text`). If those are missing, the first installed local chat and embedding models are used. Models are downloaded once; inference uses only `127.0.0.1:11434`. Cloud models are excluded. A model stays loaded for two minutes after a reply so the next one is quicker.
 

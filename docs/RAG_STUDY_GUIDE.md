@@ -179,17 +179,19 @@ Database / Requirements   1/(60+1) + 1/(60+5) = 0.01639 + 0.01538 = 0.03178
 
 A chunk missing from one list gets nothing from it: Database / Deadline has only `1/(60+4) = 0.01563`.
 
-**4. Context.** All six chunks fit, using 837 bytes, and were numbered in the order of the table. Source 1 was Deliverables and source 2 was Deadline. With a larger library, the budget would leave some out.
+**4. Context.** This question asks for one fact, so only the top four chunks were sent, using 581 bytes and numbered in the order of the table. Source 1 was Deliverables and source 2 was Deadline. A small model misses a single fact among many passages. A summary or a list can use up to 16, if they fit the budget.
 
 **5. Raw model reply.**
 
 ```json
-{ "kind": "answer", "claims": [ { "text": "The SDC prototype must be submitted as a working prototype along with a slide deck.", "sources": [1] } ] }
+{ "kind": "answer", "claims": [ { "text": "The SDC prototype must be submitted as a working prototype and a slide deck.", "sources": [1] } ] }
 ```
 
-**6. Final answer.** "The SDC prototype must be submitted as a working prototype along with a slide deck. [1]"
+**This reply is wrong.** The question was *when*, and the model said *what*. Retrieval worked: "Submissions close on Friday at noon" was source 2. Generation failed. The citation is valid, because source 1 exists and does say this. Changing the chunk size or RRF would not fix it.
 
-**This answer is wrong.** The question was *when*, and the model said *what*. Retrieval worked: "Submissions close on Friday at noon" was source 2. Generation failed. The citation check passed, because source 1 exists and does say this. Changing the chunk size or RRF would not fix it.
+**6. Final answer.** `Your note says: "Submissions close on Friday at noon." [2]`
+
+`checkedAnswer` noticed that a *when* question got an answer with no date or time. So it looked in the cited note for the sentence with a date or time that shares most words with the question, and showed that instead. This check knows only one kind of mistake. A wrong date from the right note would pass it.
 
 Now ask it more directly:
 
@@ -244,7 +246,7 @@ If you want to see a chunking or embedding change **in the app**, also change `s
 4. **Remove the extra keywords.** Make `keywordQuery` return only `question`. Keyword Recall@3 fell from 0.800 to 0.667, but hybrid did not change. What does that say about whether the list is worth keeping?
 5. **Change the RRF constant.** Set `k = 1` in `fuse`. Work out the top three RRF scores of the traced question by hand, and check them with the trace script. Hybrid MRR in the evaluation moved only from 0.789 to 0.800.
 6. **Ask something the notes cannot answer.** Run the trace with "What is my passport number?". No chunk matched a keyword, but the best cosine was still 0.539. The model returned `insufficient`. Could you pick a cosine cut-off that rejects this question and keeps good ones? Compare the scores in other traces first.
-7. **Repair the wrong answer.** Try to make "When do we hand in the SDC prototype?" return the deadline by editing `ANSWER_SYSTEM`. Then check that "When do SDC submissions close?" and the passport question still behave. Better wording for one question can break another.
+7. **Repair the raw reply.** Remove the "Asked when" check from `checkedAnswer`, so you see the model's own answer. Try to make "When do we hand in the SDC prototype?" return the deadline by editing `ANSWER_SYSTEM`. Then check that "When do SDC submissions close?" and the passport question still behave. Better wording for one question can break another.
 8. **Add a test case.** Add a note and two questions to `scripts/evaluate-rag.ts`: one that reuses the note's words and one that avoids them. Compare the keyword and vector results.
 
 ## Limits
@@ -252,7 +254,7 @@ If you want to see a chunking or embedding change **in the app**, also change `s
 - **Tasks are not indexed.** Only notes and imported files are searched.
 - **Indexing happens on a question, not on save.** The first question after a large import is slow.
 - **No OCR.** Scanned PDFs have no text to search. Complex PDF layouts may come out in the wrong order.
-- **Answers can be wrong with a valid citation**, as the trace shows.
+- **Answers can be wrong with a valid citation**, as the raw reply in the trace shows. The checks catch only some of these.
 - **The library is capped at 5,000 chunks**, all held in memory and compared one by one.
 - **Extra keywords, follow-up detection and heading names are English only.**
 - **Text in a note can try to give the model orders.** The prompt says to ignore them, which lowers the risk but does not remove it. The answer model has no tools, so it cannot change your data.
