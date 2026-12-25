@@ -5,6 +5,38 @@ const item = z.object({ taskId: z.string().uuid(), minutes: z.number().int().min
 const draft = z.object({ title: z.string().trim().min(1).max(160), note: z.string().trim().max(700) }).strict();
 const envelope = z.object({ tool: tools, query: z.unknown().optional(), taskId: z.unknown().optional(), summary: z.unknown().optional(), items: z.unknown().optional(), drafts: z.unknown().optional(), firstReason: z.unknown().optional(), assumptions: z.unknown().optional() }).strict();
 
+const counts: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, satu: 1, dua: 2, tiga: 3 };
+const position = (word: string, length: number) => { const index = ["first", "second", "third", "fourth", "fifth", "sixth"].indexOf(word); return word === "last" || word === "terakhir" ? length - 1 : index >= 0 ? index : parseInt(word, 10) - 1; };
+const POSITION = "first|second|third|fourth|fifth|sixth|last|terakhir|[1-9](?:st|nd|rd|th)?";
+export const isAddition = (request: string) => /^\W*(?:(?:pls|please|can you|ok|okay|and|also|tolong)\s+)*(?:add|include|tambah)\b/i.test(request);
+export const isShorter = (request: string) => /\b(?:shorter|too (?:many|long|much)|fewer|less|cut (?:it|this) down|pendek(?:kan)?|kurang(?:kan)?)\b/i.test(request);
+const significant = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []);
+export const sharesWord = (a: string, b: string) => { const words = significant(b); return [...significant(a)].some((word) => words.has(word)); };
+/** Applies a list change that has only one possible meaning ("only 2", "remove the second"), or returns null so the model decides. */
+export function editList<T extends { title: string }>(list: T[], request: string): T[] | null {
+  const text = request.toLowerCase(), at = [...text.matchAll(new RegExp(`\\b(${POSITION})\\b`, "g"))].map((match) => position(match[1], list.length)).filter((index) => index >= 0 && index < list.length);
+  let next: T[] | null = null;
+  if (isAddition(text) || /\b(?:minutes?|mins?|hours?|hrs?|jam|minit)\b/.test(text)) return null;
+  if (/\b(?:remove|delete|drop|skip|take out|buang)\b/.test(text)) {
+    const several = /\b(first|last)\s+(\d|two|three|four|five)\b/.exec(text);
+    const count = several ? counts[several[2]] ?? Number(several[2]) : 0;
+    const named = list.filter((task) => sharesWord(task.title, text.replace(/\b(?:remove|delete|drop|skip|take|task|step|thing|part|please|about|from|list|with)\b/g, " ")));
+    next = several ? several[1] === "first" ? list.slice(count) : list.slice(0, Math.max(0, list.length - count))
+      : at.length ? list.filter((_, index) => !at.includes(index)) : named.length === 1 ? list.filter((task) => task !== named[0]) : null;
+  } else if (/\bswap\b/.test(text) && at.length === 2) {
+    next = [...list]; [next[at[0]], next[at[1]]] = [next[at[1]], next[at[0]]];
+  } else if (/\b(?:put|move|do|start with)\b/.test(text) && at.length === 2) {
+    next = [...list]; next.splice(at[1], 0, ...next.splice(at[0], 1));
+  } else if (/\b(?:put|move|do|start with)\b/.test(text) && /\b(?:first|top)\b/.test(text)) {
+    const named = list.filter((task) => sharesWord(task.title, text));
+    next = named.length === 1 ? [named[0], ...list.filter((task) => task !== named[0])] : null;
+  } else {
+    const keep = /\b(?:only|just|give me|keep|top|cut (?:it )?to|make it|jadi|cukup)\s+(?:give me |the |to |top |first )*(\d|one|two|three|four|five|six|satu|dua|tiga)\b(?!\s*(?:st|nd|rd|th)\b)/.exec(text) ?? /^\W*(\d|two|three|dua|tiga)\s+(?:only|je|sahaja|saja)\b/.exec(text);
+    if (keep) next = list.slice(0, counts[keep[1]] ?? Number(keep[1]));
+  }
+  return next?.length ? next : null;
+}
+
 export function wantsTaskBreakdown(question: string): boolean {
   if (/\b(?:my|our|existing|unfinished|current|pending|open)\s+(?:unfinished\s+)?tasks?\b/i.test(question)
     && !/\b(?:new tasks?|break\s*down|what tasks?|checklist for)\b/i.test(question)) return false;
@@ -47,11 +79,12 @@ export function parseAgentAction(content: string) {
   return result;
 }
 
-export function breakdownToolFormat(allowed: string[], limit = 6) {
-  return { type: "object", additionalProperties: false, required: ["tool", "query", "summary", "drafts", "firstReason", "assumptions"], properties: {
+export function breakdownToolFormat(allowed: string[], limit = 6, titles?: string[]) {
+  return { type: "object", additionalProperties: false, required: ["tool", "query", "summary", "firstReason", "drafts", "assumptions"], properties: {
     tool: { type: "string", enum: allowed }, query: { type: "string", maxLength: 300 }, summary: { type: "string", maxLength: 1000 },
-    drafts: { type: "array", maxItems: allowed.includes("propose_tasks") ? Math.min(6, limit) : 0, items: { type: "object", additionalProperties: false, required: ["title", "note"], properties: { title: { type: "string", minLength: 1, maxLength: 160 }, note: { type: "string", maxLength: 700 } } } },
+    // Before the drafts, so the model settles what must come first and then writes the list to match.
     firstReason: { type: "string", maxLength: 300 },
+    drafts: { type: "array", maxItems: allowed.includes("propose_tasks") ? Math.min(6, limit) : 0, items: { type: "object", additionalProperties: false, required: ["title", "note"], properties: { title: titles ? { type: "string", enum: titles } : { type: "string", minLength: 1, maxLength: 160 }, note: { type: "string", maxLength: 700 } } } },
     assumptions: { type: "array", maxItems: 5, items: { type: "string", maxLength: 200 } },
   } };
 }

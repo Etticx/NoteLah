@@ -6,8 +6,8 @@ import { AgentService } from "../electron/agent";
 import { DatabaseStore } from "../electron/database";
 import { Ollama } from "../electron/ollama";
 import { createNote, createTask } from "../src/lib/model";
-import { firstStep, type AgentRequest } from "../src/lib/agent-types";
-import { agentToolFormat, parseAgentAction, selectedGoalDomain, wantsTaskBreakdown } from "../electron/agent-tools";
+import { firstStep, type AgentReply, type AgentRequest } from "../src/lib/agent-types";
+import { agentToolFormat, editList, parseAgentAction, selectedGoalDomain, wantsTaskBreakdown } from "../electron/agent-tools";
 
 const tool = (name: string, fields = {}) => ({ tool: name, query: "", taskId: "", summary: "A realistic plan", items: [], ...fields });
 class Planner extends Ollama {
@@ -53,15 +53,20 @@ test("agent reads tasks and notes without writes; approval changes only dates an
   } finally { await f.cleanup(); }
 });
 
-test("agent rejects invented tools, uninspected IDs, duplicate tasks, and excessive time", async () => {
+test("agent rejects invented tools, uninspected IDs and excessive time, and fits a plan to the minutes available", async () => {
   const f = await setup();
   try {
     for (const actions of [
       [tool("delete_all_tasks")], [f.propose()], [tool("list_tasks"), f.propose(30, crypto.randomUUID())],
-      [tool("list_tasks"), f.propose(65)], [tool("list_tasks"), tool("propose_plan", { items: [f.propose().items[0], f.propose().items[0]] })],
+      [tool("list_tasks"), f.propose(65)],
     ]) {
       f.llm.actions = actions; await assert.rejects(() => f.agent.plan(f.request)); assert.deepEqual(f.store.load(), f.state);
     }
+    const long = createTask("Long job", null), short = createTask("Short job", null); f.state.tasks.push(long, short); await f.store.save(f.state);
+    const item = (taskId: string, minutes: number) => ({ taskId, minutes, reason: "Useful" });
+    f.llm.actions = [tool("list_tasks"), tool("propose_plan", { items: [item(f.task.id, 40), item(f.task.id, 10), item(long.id, 45), item(short.id, 20)] })];
+    const fitted = await f.agent.plan(f.request);
+    assert.deepEqual(fitted.items.map((i) => [i.taskId, i.minutes]), [[f.task.id, 40], [short.id, 20]]); assert.deepEqual(f.store.load(), f.state);
   } finally { await f.cleanup(); }
 });
 
@@ -420,22 +425,55 @@ test("a day plan that keeps inspecting tasks is left with only proposals to choo
   } finally { await f.cleanup(); }
 });
 
-test("changing a suggested list gives the model that list, limits the number asked for, and still needs approval", async () => {
+test("list changes with one meaning are made by code; the model only adds a step or chooses what to keep", async () => {
   const f = await setup();
   try {
     const previous = ["Outline", "Draft", "Proofread"].map((title) => ({ title, note: "Plan the sections" }));
-    f.llm.actions = [tool("list_tasks"), { ...proposeTasks(steps.slice(0, 1)), firstReason: "Reduced the list to two." }];
-    const reply = await f.agent.plan({ ...f.request, question: "Finish the report", intent: "breakdown", change: { request: "too many, just give me 2", previous } });
-    assert.equal(reply.kind, "task_draft"); assert.ok(reply.token); assert.equal(f.searches, 0); assert.equal(firstStep(reply)?.reason, "");
-    const [first, second] = f.llm.prompts as { messages: { content: string }[]; format: { properties: { tool: { enum: string[] }; drafts: { maxItems: number } } } }[];
-    assert.deepEqual(first.format.properties.tool.enum, ["list_tasks"]);
-    assert.deepEqual(JSON.parse(first.messages[1].content).previousList, ["Outline", "Draft", "Proofread"]);
-    assert.deepEqual(second.format.properties.tool.enum, ["propose_tasks"]); assert.equal(second.format.properties.drafts.maxItems, 2);
-    f.llm.actions = [tool("list_tasks"), proposeTasks([{ title: "Collect the references", note: "Use APA." }])];
-    const longer = await f.agent.plan({ ...f.request, question: "Finish the report", intent: "breakdown", change: { request: "add one for references", previous } });
-    assert.deepEqual(longer.draftTasks?.map((task) => task.title), ["Outline", "Draft", "Proofread", "Collect the references"]);
-    assert.match(longer.draftTasks![0].note, /^Plan the sections/);
-    assert.equal((f.llm.prompts.at(-1) as { format: { properties: { drafts: { maxItems: number } } } }).format.properties.drafts.maxItems, 1);
-    assert.deepEqual(f.store.load(), f.state);
+    const change = (request: string) => f.agent.plan({ ...f.request, question: "Finish the report", intent: "breakdown", change: { request, previous } });
+    const titles = (reply: AgentReply) => reply.draftTasks?.map((task) => task.title);
+    const two = await change("too many, just give me 2");
+    assert.deepEqual(titles(two), ["Outline", "Draft"]); assert.ok(two.token); assert.match(two.draftTasks![0].note, /^Plan the sections/); assert.equal(f.llm.prompts.length, 0);
+
+    f.llm.actions = [tool("list_tasks"), proposeTasks([{ title: "Collect the references", note: "Use APA." }, { title: "Something else", note: "" }])];
+    const longer = await change("add one for references");
+    assert.deepEqual(titles(longer), ["Outline", "Draft", "Proofread", "Collect the references"]); assert.equal(firstStep(longer)?.reason, "");
+
+    f.llm.actions = [tool("list_tasks"), proposeTasks([{ title: "Proofread", note: "" }, { title: "Outline", note: "" }])];
+    const shorter = await change("make it shorter");
+    assert.deepEqual(titles(shorter), ["Outline", "Proofread"], "Order and notes come from the list, not the model");
+    assert.deepEqual(f.store.load(), f.state, "Nothing is saved before approval");
+
+    await f.agent.apply(longer.token!);
+    f.llm.actions = [tool("list_tasks"), proposeTasks([{ title: "Print it", note: "" }])];
+    assert.deepEqual(titles(await change("add one for printing")), ["Print it"], "Steps already on the list are not added twice");
   } finally { await f.cleanup(); }
+});
+
+test("a day plan can be edited by position, says when a task is late, and never invents work for an empty list", async () => {
+  const f = await setup();
+  try {
+    const late = createTask("Renew library books", "2026-10-18"); f.state.tasks.push(late); await f.store.save(f.state);
+    f.llm.actions = [tool("list_tasks"), tool("propose_plan", { items: [{ taskId: f.task.id, minutes: 20, reason: "Useful" }, { taskId: late.id, minutes: 10, reason: "Due today" }] })];
+    const plan = await f.agent.plan({ ...f.request, question: "Plan my day" });
+    assert.equal(plan.items[0].taskId, late.id); assert.match(plan.items[0].reason, /planned this for .*18 October/);
+    const previous = plan.items.map((item) => ({ title: item.title, note: "", taskId: item.taskId, minutes: item.minutes }));
+    const edited = await f.agent.plan({ ...f.request, change: { request: "remove the second", previous } });
+    assert.equal(edited.kind, "plan"); assert.deepEqual(edited.items.map((item) => item.taskId), [late.id]);
+    await assert.rejects(f.agent.plan({ ...f.request, change: { request: "only 1", previous: [{ title: "Invented", note: "", taskId: crypto.randomUUID() }] } }), /unavailable/);
+    f.llm.actions = [tool("list_tasks"), proposeTasks(), tool("propose_plan", { items: [{ taskId: late.id, minutes: 10, reason: "Late" }] })];
+    const first = await f.agent.plan({ ...f.request, intent: "plan", question: "what should i do first today?" });
+    assert.equal(first.kind, "plan", "New tasks are not offered when the question is about the list");
+    f.llm.actions = [tool("list_tasks"), proposeTasks(), tool("propose_plan", { items: [{ taskId: late.id, minutes: 10, reason: "Late" }] })];
+    assert.equal((await f.agent.plan({ ...f.request, intent: "plan", question: "List my tasks. Propose a 60-minute plan for the slides." })).kind, "plan");
+    await f.store.save({ ...f.store.load(), tasks: [] });
+    const empty = await f.agent.plan({ ...f.request, question: "What should I do first today?" });
+    assert.equal(empty.kind, "clarification"); assert.equal(empty.token, null); assert.match(empty.summary, /list is empty/);
+  } finally { await f.cleanup(); }
+});
+
+test("editList understands positions, counts and names, and leaves the rest to the model", () => {
+  const list = ["Outline", "Draft chapter", "Check references", "Submit"].map((title) => ({ title }));
+  const result = (request: string) => editList(list, request)?.map((task) => task.title[0]).join("") ?? null;
+  for (const [request, expected] of [["remove the second", "OCS"], ["remove the last one", "ODC"], ["delete 1 and 3", "DS"], ["drop the first two", "CS"], ["buang yang terakhir", "ODC"], ["remove the references one", "ODS"], ["only 2", "OD"], ["just the first one", "O"], ["put the last one first", "SODC"], ["swap 1 and 2", "DOCS"], ["do the references first", "CODS"],
+    ["make it shorter", null], ["add 2 more", null], ["make it 30 minutes", null], ["remove the hard one", null], ["make it easier", null]] as const) assert.equal(result(request), expected, request);
 });
