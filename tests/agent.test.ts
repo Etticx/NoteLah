@@ -6,7 +6,7 @@ import { AgentService } from "../electron/agent";
 import { DatabaseStore } from "../electron/database";
 import { Ollama } from "../electron/ollama";
 import { createNote, createTask } from "../src/lib/model";
-import type { AgentRequest } from "../src/lib/agent-types";
+import { firstStep, type AgentRequest } from "../src/lib/agent-types";
 import { agentToolFormat, parseAgentAction, selectedGoalDomain, wantsTaskBreakdown } from "../electron/agent-tools";
 
 const tool = (name: string, fields = {}) => ({ tool: name, query: "", taskId: "", summary: "A realistic plan", items: [], ...fields });
@@ -319,5 +319,103 @@ test("tasks drafted from an injected note are only proposals until the person ap
     assert.equal(reply.kind, "task_draft"); assert.ok(reply.token);
     assert.deepEqual(f.store.load(), f.state, "Drafting writes nothing");
     assert.ok(reply.draftTasks![0].note.includes("AI-suggested action"), "Drafts are labelled for review");
+  } finally { await f.cleanup(); }
+});
+
+const steps = ["Zip the submission", "Collect the results", "Write the chapter"].map(title => ({ title, note: "Do it" }));
+
+test("approved drafts keep the suggested order after saving, even when created in the same millisecond", async () => {
+  const f = await setup();
+  try {
+    f.llm.actions = [tool("list_tasks"), proposeTasks(steps)];
+    const reply = await f.agent.plan({ ...f.request, intent: "breakdown" });
+    await f.agent.apply(reply.token!);
+    const reopened = new DatabaseStore(f.root);
+    await reopened.initialize(path.resolve("node_modules/sql.js/dist/sql-wasm.wasm"));
+    const saved = reopened.load().tasks.slice(f.state.tasks.length); reopened.close();
+    assert.deepEqual(saved.map(t => t.title), steps.map(t => t.title));
+    assert.ok(saved.every((t, i) => i === 0 || t.createdAt > saved[i - 1].createdAt));
+  } finally { await f.cleanup(); }
+});
+
+test("the first-step callout names item 1 and shows a reason only when it was written about that item", async () => {
+  const f = await setup();
+  try {
+    const first = async (drafts: typeof steps, firstReason?: unknown) => {
+      f.llm.actions = [tool("list_tasks"), { ...proposeTasks(drafts), firstReason }];
+      const reply = await f.agent.plan({ ...f.request, intent: "breakdown" });
+      assert.equal(reply.kind, "task_draft"); assert.equal(firstStep(reply)?.title, reply.draftTasks![0].title);
+      return firstStep(reply);
+    };
+    const reason = "Everything else depends on it.", existing = { title: f.task.title, note: "Already there" };
+    assert.deepEqual(await first(steps, ` ${reason} `), { title: steps[0].title, reason });
+    assert.deepEqual(await first([existing, ...steps], reason), { title: steps[0].title, reason: "" }, "A reason about a dropped first draft is not shown");
+    assert.deepEqual(await first([steps[0], existing, steps[1]], reason), { title: steps[0].title, reason });
+    for (const unusable of [undefined, null, "", 7, "x".repeat(301)]) assert.deepEqual(await first(steps, unusable), { title: steps[0].title, reason: "" });
+    f.llm.actions = [tool("list_tasks"), f.propose()];
+    assert.deepEqual(firstStep(await f.agent.plan(f.request)), { title: f.task.title, reason: "Work on the prototype" });
+    f.llm.actions = [tool("ask_user", { summary: "Which one?" })];
+    assert.equal(firstStep(await f.agent.plan(f.request)), null);
+  } finally { await f.cleanup(); }
+});
+
+test("a breakdown that has read the task list must draft instead of asking or searching again after a correction", async () => {
+  const f = await setup();
+  try {
+    f.llm.actions = [tool("list_tasks"), tool("search_notes", { query: 7 }), proposeTasks()];
+    assert.equal((await f.agent.plan({ ...f.request, intent: "breakdown" })).kind, "task_draft");
+    const offered = f.llm.prompts.map(p => (p as { format: { properties: { tool: { enum: string[] } } } }).format.properties.tool.enum);
+    assert.deepEqual(offered, [["list_tasks", "ask_user"], ["search_notes", "propose_tasks"], ["propose_tasks"]]);
+    f.llm.actions = [tool("ask_user", { summary: "What is your goal?" })];
+    assert.equal((await f.agent.plan({ ...f.request, intent: "breakdown", question: "asdf" })).kind, "clarification");
+    assert.deepEqual(f.store.load(), f.state);
+  } finally { await f.cleanup(); }
+});
+
+test("a goal finished before can be planned again", async () => {
+  const f = await setup();
+  try {
+    f.llm.actions = [tool("list_tasks"), proposeTasks([{ title: "Already finished", note: "Again" }, { title: f.task.title, note: "Still open" }])];
+    const reply = await f.agent.plan({ ...f.request, intent: "breakdown" });
+    assert.deepEqual(reply.draftTasks?.map(t => t.title), ["Already finished"]);
+    const { state } = await f.agent.apply(reply.token!);
+    assert.equal(state.tasks.filter(t => t.title === "Already finished").length, 2); assert.deepEqual(state.tasks[1], f.state.tasks[1]);
+  } finally { await f.cleanup(); }
+});
+
+test("an empty notes search looks up the goal in a breakdown and nothing in a day plan", async () => {
+  const f = await setup();
+  try {
+    const asked: string[] = [], question = "Finish the prototype ".repeat(20).trim();
+    const agent = new AgentService(f.store, { search: async (input) => { asked.push(input.question); return { sources: [], warnings: [] }; }, cancel() {} }, f.llm);
+    f.llm.actions = [tool("list_tasks"), tool("search_notes", { query: " " }), proposeTasks()];
+    assert.equal((await agent.plan({ ...f.request, question, intent: "breakdown" })).kind, "task_draft");
+    assert.deepEqual(asked, [question.slice(0, 300)]);
+    f.llm.actions = [tool("list_tasks"), tool("search_notes"), f.propose()];
+    assert.equal((await agent.plan(f.request)).kind, "plan"); assert.equal(asked.length, 1, "A day plan does not search without a topic");
+  } finally { await f.cleanup(); }
+});
+
+test("a day plan that only re-drafts existing tasks is asked once to schedule them instead", async () => {
+  const f = await setup();
+  try {
+    const again = proposeTasks([{ title: f.task.title, note: "30 minutes" }]);
+    f.llm.actions = [tool("list_tasks"), again, f.propose()];
+    const reply = await f.agent.plan(f.request);
+    assert.equal(reply.kind, "plan"); assert.equal(reply.items[0].taskId, f.task.id);
+    f.llm.actions = [tool("list_tasks"), again, again, again];
+    assert.equal((await f.agent.plan(f.request)).kind, "clarification", "Repeating the drafts ends without a plan");
+    assert.deepEqual(f.store.load(), f.state);
+  } finally { await f.cleanup(); }
+});
+
+test("a day plan that keeps inspecting tasks is left with only proposals to choose from", async () => {
+  const f = await setup();
+  try {
+    const look = tool("get_task", { taskId: f.task.id });
+    f.llm.actions = [tool("list_tasks"), look, look, look, f.propose()];
+    assert.equal((await f.agent.plan(f.request)).kind, "plan");
+    const offered = f.llm.prompts.map(p => (p as { format: { properties: { tool: { enum: string[] } } } }).format.properties.tool.enum);
+    assert.ok(offered[3].includes("get_task")); assert.deepEqual(offered[4], ["propose_plan", "propose_tasks"]);
   } finally { await f.cleanup(); }
 });
