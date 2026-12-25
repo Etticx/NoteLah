@@ -31,3 +31,19 @@ export function shiftMonth(value: string, months: number): string {
   // Clamp so 31 January repeats on the last day of February, not in March.
   return localDate(new Date(year, month - 1 + months, Math.min(day, last), 12));
 }
+
+/** "today", "tomorrow", or the full day. */
+export function relativeDay(value: string, today = localDate()): string {
+  return value === today ? "today" : value === shiftDay(today, 1) ? "tomorrow" : friendlyDay(value);
+}
+
+/** Minutes the user says they have ("I have 2 hours"), within the planner's limits. */
+export function minutesIn(text: string, fallback = 240): number {
+  const match = /(\d+(?:\.\d+)?)[\s-]*(hours?|hrs?|h|jam|minutes?|mins?|minit)\b/i.exec(text);
+  return match ? Math.min(480, Math.max(5, Math.round(Number(match[1]) * (/^[hj]/i.test(match[2]) ? 60 : 1)))) : fallback;
+}
+
+/** "Plan tomorrow" plans tomorrow. "Plan my day, slides are due tomorrow" still plans today. */
+export function planDayIn(text: string, today = localDate()): string {
+  return /\bplan\b[^,.;?!]{0,20}\btomorrow\b(?!['’]s)/i.test(text) ? shiftDay(today, 1) : today;
+}

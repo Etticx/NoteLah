@@ -30,7 +30,7 @@ export class Ollama {
     return models;
   }
   async embed(model: string, texts: string[], signal?: AbortSignal): Promise<number[][]> {
-    const response = z.object({ embeddings: z.array(z.array(z.number().finite()).min(1).max(8192)) }).parse(await this.request("embed", { model, input: texts, truncate: false, keep_alive: "0" }, signal));
+    const response = z.object({ embeddings: z.array(z.array(z.number().finite()).min(1).max(8192)) }).parse(await this.request("embed", { model, input: texts, truncate: false, keep_alive: "2m" }, signal));
     if (response.embeddings.length !== texts.length || response.embeddings.some((v) => !v.some((n) => n !== 0) || v.length !== response.embeddings[0].length)) throw new Error("Ollama returned invalid embeddings.");
     return response.embeddings;
   }

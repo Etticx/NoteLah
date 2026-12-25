@@ -419,3 +419,23 @@ test("a day plan that keeps inspecting tasks is left with only proposals to choo
     assert.ok(offered[3].includes("get_task")); assert.deepEqual(offered[4], ["propose_plan", "propose_tasks"]);
   } finally { await f.cleanup(); }
 });
+
+test("changing a suggested list gives the model that list, limits the number asked for, and still needs approval", async () => {
+  const f = await setup();
+  try {
+    const previous = ["Outline", "Draft", "Proofread"].map((title) => ({ title, note: "Plan the sections" }));
+    f.llm.actions = [tool("list_tasks"), { ...proposeTasks(steps.slice(0, 1)), firstReason: "Reduced the list to two." }];
+    const reply = await f.agent.plan({ ...f.request, question: "Finish the report", intent: "breakdown", change: { request: "too many, just give me 2", previous } });
+    assert.equal(reply.kind, "task_draft"); assert.ok(reply.token); assert.equal(f.searches, 0); assert.equal(firstStep(reply)?.reason, "");
+    const [first, second] = f.llm.prompts as { messages: { content: string }[]; format: { properties: { tool: { enum: string[] }; drafts: { maxItems: number } } } }[];
+    assert.deepEqual(first.format.properties.tool.enum, ["list_tasks"]);
+    assert.deepEqual(JSON.parse(first.messages[1].content).previousList, ["Outline", "Draft", "Proofread"]);
+    assert.deepEqual(second.format.properties.tool.enum, ["propose_tasks"]); assert.equal(second.format.properties.drafts.maxItems, 2);
+    f.llm.actions = [tool("list_tasks"), proposeTasks([{ title: "Collect the references", note: "Use APA." }])];
+    const longer = await f.agent.plan({ ...f.request, question: "Finish the report", intent: "breakdown", change: { request: "add one for references", previous } });
+    assert.deepEqual(longer.draftTasks?.map((task) => task.title), ["Outline", "Draft", "Proofread", "Collect the references"]);
+    assert.match(longer.draftTasks![0].note, /^Plan the sections/);
+    assert.equal((f.llm.prompts.at(-1) as { format: { properties: { drafts: { maxItems: number } } } }).format.properties.drafts.maxItems, 1);
+    assert.deepEqual(f.store.load(), f.state);
+  } finally { await f.cleanup(); }
+});

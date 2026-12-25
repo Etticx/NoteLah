@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ChatModels, RagReply, RagRequest, RagStatus } from "./rag-types";
+import type { ChatIntent, ChatModels, RagReply, RagRequest, RagStatus } from "./rag-types";
 import { shiftDay, shiftMonth } from "./dates";
 import type { AgentRequest, AgentReply, AgentReceipt } from "./agent-types";
 
@@ -64,6 +64,7 @@ export interface DesktopAPI {
   agentApply(token: string): Promise<{ state: WorkspaceState; info: StorageInfo; receipt: AgentReceipt }>;
   agentUndo(token: string): Promise<{ state: WorkspaceState; info: StorageInfo }>;
   chatModels(): Promise<ChatModels>;
+  chatRoute(request: { message: string; chatModel: string; previous: { message: string; intent: ChatIntent } | null }): Promise<ChatIntent>;
   chatAsk(request: RagRequest): Promise<RagReply>;
   chatStatus(): Promise<RagStatus>;
   chatCancel(): Promise<void>;

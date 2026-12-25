@@ -1,6 +1,6 @@
 # Planning and goal-breakdown agent
 
-The desktop Chat page has **Ask my notes** (existing RAG), **Plan my day** (schedule existing tasks), and **Break down a goal** (suggest new tasks). Requests for a checklist or "what tasks do I need?" in Plan my day also route to goal breakdown. Both agent flows inspect existing work, optionally search notes, and return a proposal. New tasks or date changes require explicit user approval. The model cannot delete work, mark tasks complete, browse the web, or execute commands.
+Chat has one message box. Each message is answered from your notes (RAG), turned into a day plan from existing tasks, broken down into new tasks, or used to change the list just suggested. The planning flows inspect existing work, optionally search notes, and return a proposal. New tasks or date changes require explicit user approval. The model cannot delete work, mark tasks complete, browse the web, or execute commands.
 
 ## Is this an AI agent or only an LLM?
 
@@ -9,7 +9,7 @@ It is a local LLM inside a small, controlled agent loop. The LLM only produces t
 | The model decides | The code decides |
 | --- | --- |
 | Which offered read-only tool to use next | Which tools are offered at each step, and when to stop |
-| The suggested tasks, their order, and why the first one comes first | Whether the answer is valid, which duplicates to drop, and that "Start with" always names item 1 |
+| The suggested tasks, their order, and why the first one comes first | Whether the answer is valid, which duplicates to drop, and that "Start here" is always item 1 |
 | For a day plan: which listed tasks, minutes and reasons | Whether the task IDs are real and the total fits the time budget |
 | Nothing about saving | The date, the backup, the write and Undo, and only after you click the button |
 
@@ -19,12 +19,20 @@ The call path for a goal typed on Today:
 2. The `agent:plan` handler in `electron/main.ts` calls `AgentService.plan()`.
 3. `plan()` loops: `Ollama.request("chat")` returns JSON, `parseAgentAction()` validates it, and code runs `list_tasks` or `search_notes` (`RagService.search()`).
 4. On `propose_tasks`, `plan()` stores a pending proposal and returns it. Nothing is saved.
-5. `AgentPlan` shows the card; `firstStep()` picks the "Start with" task.
-6. **Add tasks** calls `agent:apply`, then `AgentService.apply()`: check the fingerprint, back up, save. `AgentService.undo()` reverses it.
+5. `AgentPlan` shows the card; `firstStep()` picks the "Start here" task.
+6. **Add to today** calls `agent:apply`, then `AgentService.apply()`: check the fingerprint, back up, save. `AgentService.undo()` reverses it.
+
+A message typed in Chat takes one step before this: `routeMessage()` in `electron/query.ts` decides what kind of message it is.
+
+1. Fixed rules catch the clear cases in about a millisecond: a question about facts goes to notes, checklist wording goes to a breakdown, and "add", "remove" or "make it" right after a list changes that list.
+2. The local model sorts everything else by picking one word from a fixed list. This takes about a second.
+3. An unusable reply falls back to searching notes, which can never propose a change.
 
 ## Request and tools
 
-The form supplies a date, 5–480 available minutes, an optional session preference, and the latest message. Up to two previous planning summaries and their proposed task durations provide session context. Current tasks and notes are fetched again through tools; previous conversation is not authoritative application state.
+Chat reads the day and the time from the message: "plan tomorrow" plans tomorrow, "I have 2 hours" sets a 120-minute budget, and otherwise it is today with 240 minutes. A goal typed on another day's page keeps that day until **New chat**.
+
+To change a list, the original goal is planned again with `change: { request, previous }`: the user's words and the tasks already suggested. For "add one…" the model drafts only the new step and the app keeps the rest, because small models rewrite the whole list. A number ("just give me 2") is enforced through the response schema. Current tasks and notes are fetched again through tools; previous conversation is not authoritative application state.
 
 The selected local chat model chooses one structured JSON tool request per turn:
 
@@ -39,13 +47,13 @@ The model has no write tool. `agent:apply` and `agent:undo` are separate IPC han
 
 ## Review and changes
 
-Both cards open with **Start with**, which code always takes from item 1 of the list. A checklist's reason is left out when it is missing, too long, or was written about a task dropped as a duplicate; a day plan reuses the first item's reason.
+The card shows only what is needed to decide: the task to **start here** with, which code always takes from item 1, a short reason, the other titles, and two buttons. A checklist's reason is left out when it is missing, after a change to a list, too long, or was written about a task dropped as a duplicate; a day plan reuses the first item's reason.
 
-The plan card lists selected tasks in suggested order, estimated minutes, reasons, and old/new dates. It also exposes a tool activity log and consulted passages. Users can dismiss it or change their request, budget, date, or session preference and generate a new proposal. Direct item editing is not implemented.
+A day plan also shows estimated minutes, and the old day when a task would move. The activity log, consulted passages, assumptions and notices are still in the reply data but are not shown. Reply to change the list; direct item editing is not implemented.
 
 Applying a plan saves **only planned dates** and update timestamps for the selected tasks. The current task schema has no persistent duration, priority, or within-day order fields. Those suggestions remain in the chat. A planned date is not a deadline.
 
-A goal-checklist card shows suggested titles, descriptions, assumptions, and any consulted passages. **Add tasks** creates exactly those tasks on the plan date, with no completion mark or duration, and opens that day. Their creation times are one millisecond apart so the suggested order survives a reload. A goal typed into the prompt on **Today** starts this same flow for the day being viewed. Existing tasks remain unchanged. Notes record that these are AI suggestions, the user's goal, and assumptions to verify. This is a project checklist, not a promise to finish the entire goal within the day-planning budget. Dismiss or request a revised checklist if the suggestions need changes; direct item editing is not implemented. Undo removes the additions only if the workspace has no newer edits.
+**Add to today** (or the chosen day) creates exactly the suggested tasks on that day, with no completion mark or duration. Chat stays open and offers **Show today** and **Undo**. Their creation times are one millisecond apart so the suggested order survives a reload. A goal typed into the prompt on **Today** starts this same flow for the day being viewed. Existing tasks remain unchanged. Each task's note records that it is an AI suggestion, the user's goal, and assumptions to verify. This is a project checklist, not a promise to finish the entire goal within the day-planning budget. Undo removes the additions only if the workspace has no newer edits.
 
 The goal-generation prompt omits the scheduling date and numeric day budget. A limited English parser recognizes explicit domain choices such as "on second domain" and presents them separately as stated constraints. When one domain was selected, common cross-domain formulations are rejected and can use the single correction attempt. This targeted check prevents the reported "combine both domains" mistake; it is not general semantic verification of all user constraints or task descriptions.
 
@@ -58,19 +66,19 @@ The applied card shows an action receipt and offers Undo for 30 minutes in the c
 - Eight model/tool decisions, a three-minute overall timeout, one notes search, bounded prompt/result sizes, and a user Stop control. One rejected-response correction is allowed inside the same eight-decision budget, including malformed arguments, duplicate/over-budget scheduling proposals, and detected domain-scope conflicts. A repeated rejected response returns a clarification with no approval token. There are no automatic tool-execution retries or background jobs. Small models may still fail or ask for clarification; the application does not relax write permissions or time limits to force a result.
 - Tool arguments are validated according to the selected tool. Unused fields are discarded rather than allowing irrelevant malformed plan placeholders to break a clarification. Task IDs offered in structured generation are restricted to tasks actually inspected; backend eligibility checks still run before any proposal is accepted.
 - Research task breakdowns do not require uploaded documents: the model can suggest general actions based on the stated goal. Missing event facts should become verification tasks or explicit assumptions, rather than invented rules. A selected domain should be respected, not re-selected. Neither mode performs internet research or verifies current hackathon rules.
-- A conservative English routing check recognizes checklist/task-breakdown wording and sends it to goal breakdown. **Break down a goal** explicitly selects this behavior without relying on keyword routing. There is no separate research gate: other requests in Plan my day go to the planner, which can schedule existing tasks or draft new ones. A clarification card offers **Ask my notes instead** and keeps the original question without submitting it. This heuristic does not guarantee correct interpretation of every request.
+- A conservative English routing check recognizes checklist/task-breakdown wording and sends it to goal breakdown. Goals typed on Today always use it. The rest depends on a small model, so some messages are sorted wrongly, mostly between a day plan and a breakdown, or in Malay. A clarification offers **Look in my notes**, which answers the same message from the notes.
 - Ollama remains restricted to localhost; model capability checks exclude declared cloud models. No additional model is downloaded by this feature.
 - Retrieved passages, task notes, titles, and previous conversation are explicitly marked as untrusted data. The system prompt tells the model not to follow embedded instructions. This reduces prompt-injection risk but cannot prove model compliance. Structural permission checks and approval-before-write remain necessary even if the model is misled.
-- Session preferences are instructions to the model, not hard scheduling constraints enforced by a parser. The overall numeric time budget is enforced in code. No persistent saved preference or vector memory of chat messages is implemented.
-- Estimates, suggested tasks, task selection, assumptions, and reasons may be poor or unsupported. Consulted passages are shown for inspection, not represented as semantic proof of each recommendation. Suggested new tasks are not automatically saved. No verified extraction of event requirements is claimed.
+- The numeric time budget is enforced in code. Other wishes in a message are only instructions to the model. No persistent saved preference or vector memory of chat messages is implemented.
+- Estimates, suggested tasks, task selection, assumptions, and reasons may be poor or unsupported. Suggested new tasks are not automatically saved. No verified extraction of event requirements is claimed.
 - Safety tests use deterministic model fixtures and isolated databases. They verify enforcement, not universal model reasoning or injection resistance. Adversarial tests put an instruction inside a note and script the model to obey it: the note text stays in a user message as `untrustedData` (never the system prompt), invented tools, completed or unseen task IDs, and a second search are rejected, the database bytes stay unchanged, and drafted tasks still need approval. Live QA should also use synthetic data, never the personal workspace.
 
 ## Validation
 
 Run `npm run typecheck`, `npm test`, and `npm run build`. With the configured Qwen and Nomic models installed and Ollama running, `node scripts/agent-qa.cjs` exercises live planning, review, apply, navigation, undo, narrow layout, and Stop in a path-verified isolated workspace. The script deletes its own temporary fixtures on completion.
 
-`node scripts/agent-research-qa.cjs` checks that a conversational hackathon research request with no matching task or brief gets a new-task draft, safe recovery from two deliberately malformed model responses, and switching to note search without changing any tasks. The draft comes from the live model, so it can vary; the malformed-response recovery is deterministic.
+`node scripts/agent-research-qa.cjs` checks that a conversational hackathon research request with no matching task or brief gets a new-task draft, safe recovery from two deliberately malformed model responses, and answering the same message from notes without changing any tasks. The draft comes from the live model, so it can vary; the malformed-response recovery is deterministic.
 
-`node scripts/today-prompt-qa.cjs` picks an example goal on Today in a fresh workspace and checks that it is sent to the agent exactly once, that approval creates the tasks on that day, that they keep the card's order with **Start with** naming the first, and that the app returns to Today showing them.
+`node scripts/today-prompt-qa.cjs` picks an example goal on Today in a fresh workspace and checks that it is sent to the agent exactly once, that approval creates the tasks on that day, that they keep the card's order with **Start here** naming the first, and that **Show today** lists them.
 
-`node scripts/agent-breakdown-qa.cjs` uses the reported conversational hackathon task-list request with an unrelated existing task and no imported brief. It checks that the live model returns a new-task checklist, proposals leave data untouched, approval adds the tasks to the plan date and opens that day, unrelated tasks are preserved, and Undo restores the original fixture.
+`node scripts/agent-breakdown-qa.cjs` uses the reported conversational hackathon task-list request with an unrelated existing task and no imported brief. It checks that the live model returns a new-task checklist, proposals leave data untouched, approval adds the tasks to the plan date, unrelated tasks are preserved, and Undo restores the original fixture.

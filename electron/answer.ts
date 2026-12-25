@@ -82,7 +82,7 @@ export function checkedAnswer(content: string, sources: RagSource[], limit = 5):
     );
   }
   if (parsed.kind === "insufficient") {
-    return withheld("I could not find enough evidence in these notes to answer that question. Try naming a document or asking more specifically.");
+    return withheld("I couldn't find that in your notes.");
   }
   if (parsed.claims.length > limit) {
     return withheld("The answer was broader than this question. Try asking more specifically.", "The model exceeded the requested answer scope.");
