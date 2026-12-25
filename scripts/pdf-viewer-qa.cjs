@@ -13,7 +13,7 @@ const { textPDF } = require('./chat-qa.cjs');
   const env = { ...process.env, NOTELAH_TEST_DATA_DIR: path.join(root, 'data') }; delete env.ELECTRON_RUN_AS_NODE;
   const app = await _electron.launch({ args: ['.'], env });
   try {
-    const page = await app.firstWindow();
+    const page = await require('./main-window.cjs')(app);
     await page.getByText('All changes saved', { exact: true }).waitFor();
     assert.equal(path.resolve((await page.evaluate(() => window.notelah.load())).info.location), path.join(root, 'data', 'notelah.sqlite'), 'Refuse to edit a workspace outside this isolated QA directory');
     await app.evaluate(({ dialog }, file) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] }); }, fixture);
