@@ -11,7 +11,7 @@ It is a local LLM inside a small, controlled agent loop. The LLM only produces t
 | Which offered read-only tool to use next | Which tools are offered at each step, and when to stop |
 | The suggested tasks, their order, and why the first one comes first | Whether the answer is valid, which duplicates to drop, and that "Start here" is always item 1 |
 | For a day plan: which listed tasks, minutes and reasons | Whether the task IDs are real and the total fits the time budget |
-| Nothing about saving | The date, the backup, the write and Undo, and only after you click the button |
+| Nothing about saving | The date, the backup, the write and Undo, and only after you click the button or type "add it" |
 
 The call path for a goal typed on Today:
 
@@ -38,7 +38,7 @@ The selected local chat model chooses one structured JSON tool request per turn:
 
 - `list_tasks`: up to 40 unfinished tasks, sorted by planned day and creation time; an optional query filters titles. Reports truncation. Completed tasks are excluded.
 - `get_task`: details of a task already returned by `list_tasks`; note text is limited to 1,200 characters. Offered only when a listed task has a note.
-- `search_notes`: at most one hybrid search over the selected notes folder or all notes, using the existing BM25/vector/RRF pipeline. No second answer-generation call is needed. A goal breakdown always searches for the goal itself, not the model's own query, and keeps only closely related passages (cosine similarity of at least 0.65), so an unrelated note cannot take over the checklist; a day plan with an empty query skips the search, because "Plan my day" names no topic and unrelated notes mislead the plan. The task list is workspace-wide regardless of notes scope.
+- `search_notes`: at most one hybrid search over the selected notes folder or all notes, using the existing BM25/vector/RRF pipeline. No second answer-generation call is needed. A goal breakdown always searches for the goal itself, not the model's own query, and uses only notes with a closely related passage (cosine similarity of at least 0.65, or the same numbered name such as "chapter 4"), so an unrelated note cannot take over the checklist; a day plan with an empty query skips the search, because "Plan my day" names no topic and unrelated notes mislead the plan. The task list is workspace-wide regardless of notes scope.
 - `propose_plan`: one to eight distinct inspected task IDs, estimated durations, and reasons. The backend supplies actual titles and prior planned dates, checks total time against the budget, and returns an opaque approval token.
 - `propose_tasks`: one to six new task titles and notes in the order to do them, a summary, an optional reason why the first comes first, and up to five assumptions. The backend assigns IDs, omits repeated titles and titles matching an unfinished task (a completed task can be planned again), and returns an approval token. It is available in both modes; day planning uses it when no existing task fits. It never adds tasks by itself.
 - `ask_user`: return a clarification without a plan or approval token. It is offered only before the task list is read. After a rejected response, a breakdown that has read the list is offered only `propose_tasks`. A day plan gets at most three lookups and must then propose; if it only re-drafts tasks that already exist, it is asked once to schedule them instead. Small models otherwise ask needless questions or keep looking instead of proposing.
@@ -56,7 +56,7 @@ A day plan also shows estimated minutes, and the old day when a task would move.
 A 2B model is poor at counting, dates and copying a list unchanged, so plain code does those parts:
 
 - `editList` (`electron/agent-tools.ts`) handles "only 2", "remove the second", "swap 1 and 2" and "put the last one first" without a model call.
-- When you add a step, the model writes only the new step and the app keeps the rest. When you ask for a shorter list, the model may only choose from the old one. Steps already in your to-do list are not added again.
+- When you add a step, the model writes only the new step and the app keeps the rest, including existing tasks in a day plan. A changed list replaces the old one. When you ask for a shorter list, the model may only choose from the old one. Steps already in your to-do list are not added again.
 - A day plan is trimmed to the minutes you have. Overdue tasks come first, with the day you planned them for as the reason, unless you named the tasks you care about. Planning tomorrow leaves today's tasks alone.
 - "What tasks do I have today?" is answered from the task list, with no model.
 

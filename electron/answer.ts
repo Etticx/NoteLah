@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { sourceContext } from "./retrieval";
+import { localDate, parseDay, shiftDay } from "../src/lib/dates";
 import type { RagReply, RagSource } from "../src/lib/rag-types";
 
 export const ANSWER_SYSTEM = [
@@ -88,8 +89,26 @@ export function unknownCode(question: string, sources: RagSource[]) {
   return (question.toLowerCase().match(/\b(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]+\b/g) ?? []).find((code) => !/^\d+(?:am|pm|st|nd|rd|th|h|hr|hrs|m|min|mins|kg|km|k)$/.test(code) && !text.includes(code));
 }
 
+const MONTHS: Record<string, number> = { jan: 0, feb: 1, mar: 2, mac: 2, apr: 3, may: 4, mei: 4, jun: 5, jul: 6, aug: 7, ogo: 7, sep: 8, oct: 9, okt: 9, nov: 10, dec: 11, dis: 11 };
+/** The first calendar date written in a sentence, such as "30 December 2026" or "7 Januari". Without a year it is this year's. */
+function dateIn(sentence: string, today: string) {
+  const name = `(${Object.keys(MONTHS).join("|")})\\p{L}*`, year = "(?:,?\\s+(\\d{4}))?";
+  const match = new RegExp(`(\\d{1,2})(?:st|nd|rd|th)?\\s+${name}${year}|\\b${name}\\s+(\\d{1,2})(?!\\d)(?:st|nd|rd|th)?${year}`, "iu").exec(sentence);
+  return match && localDate(new Date(Number(match[3] ?? match[6] ?? today.slice(0, 4)), MONTHS[(match[2] ?? match[4]).toLowerCase()], Number(match[1] ?? match[5]), 12));
+}
+/** The days a deadline question asks about, or null for all of them. "This week" also covers the next seven days, so a Friday question includes Wednesday. */
+function askedDays(question: string, today: string): [string, string] | null {
+  const monday = shiftDay(today, -((parseDay(today).getDay() + 6) % 7)), month = (offset: number) => { const day = parseDay(today); return localDate(new Date(day.getFullYear(), day.getMonth() + offset, 1, 12)); };
+  if (/\btoday\b/i.test(question)) return [today, today];
+  if (/\btomorrow\b/i.test(question)) return [shiftDay(today, 1), shiftDay(today, 1)];
+  if (/\bnext week\b/i.test(question)) return [shiftDay(monday, 7), shiftDay(monday, 13)];
+  if (/\bnext month\b/i.test(question)) return [month(1), shiftDay(month(2), -1)];
+  if (/\bmonth\b/i.test(question)) return [month(0), shiftDay(month(1), -1)];
+  return /\bweek\b/i.test(question) ? [monday, shiftDay(today, 7)] : null;
+}
+
 /** Turns the model's JSON into display text, or withholds it. Valid labels show where a claim points, not that it is true. */
-export function checkedAnswer(content: string, sources: RagSource[], limit = 5, question = ""): Pick<RagReply, "answer" | "kind"> & { warnings: string[] } {
+export function checkedAnswer(content: string, sources: RagSource[], limit = 5, question = "", today = localDate()): Pick<RagReply, "answer" | "kind"> & { warnings: string[] } {
   const withheld = (answer: string, ...warnings: string[]) => ({ answer, kind: "insufficient" as const, warnings });
   let parsed: z.infer<typeof answerSchema>;
   try { parsed = answerSchema.parse(JSON.parse(content)); }
@@ -116,14 +135,15 @@ export function checkedAnswer(content: string, sources: RagSource[], limit = 5, 
     );
   }
   // Asked when, the model sometimes answers what.
-  if (/^\W*(?:when|what (?:time|day|date))\b|\bbila\b/i.test(question) && !parsed.claims.some((claim) => HAS_TIME.test(claim.text))) {
+  const noDate = parsed.claims.some((claim) => NEGATIVE.test(claim.text) && sources.some((source) => claim.sources.includes(source.label) && NEGATIVE.test(source.text)));
+  if (/^\W*(?:when|what (?:time|day|date))\b|\bbila\b/i.test(question) && !noDate && !parsed.claims.some((claim) => HAS_TIME.test(claim.text))) {
     const notes = new Set(sources.filter((source) => labels.includes(source.label)).map((source) => source.noteId));
     const dated = closestSentence(question, sources.filter((source) => notes.has(source.noteId)), (sentence) => HAS_TIME.test(sentence));
-    if (dated) return { answer: `Your note says: "${dated.text}" [${dated.source.label}]`, kind: "answer", warnings: [] };
+    if (dated?.shared) return { answer: `Your note says: "${dated.text}" [${dated.source.label}]`, kind: "answer", warnings: [] };
   }
   const text = parsed.claims.map((claim) => {
     // Citations come from the validated `sources` array, so any the model typed into the text are removed.
-    let statement = claim.text.replace(/\[\s*\d+(?:\s*,\s*\d+)*\s*\]/g, "").trim();
+    const statement = claim.text.replace(/\[\s*\d+(?:\s*,\s*\d+)*\s*\]/g, "").trim();
     // The small model sometimes says "you do not need X" about a note that asks for X, or makes up a number. Then show the note's own words.
     const cited = sources.filter((source) => claim.sources.includes(source.label));
     const evidence = cited.map((source) => `${source.title} ${source.sectionHeading ?? ""} ${source.text}`).join(" "), numbers = new Set(`${evidence} ${question}`.match(/\d+/g));
@@ -131,16 +151,19 @@ export function checkedAnswer(content: string, sources: RagSource[], limit = 5, 
     // Two details that belong to other passages, such as "final report" on the assignment's date, mean the facts got mixed up.
     const here = words(`${evidence} ${question}`), elsewhere = words(sources.filter((source) => !cited.includes(source)).map((source) => `${source.title} ${source.text}`).join(" "));
     const mixed = [...words(statement)].filter((word) => !here.has(word) && elsewhere.has(word)).length >= 2;
-    if (mixed) return `Your note "${cited[0].title}" says: "${closestSentence(`${question} ${statement}`, cited)?.text ?? cited[0].text}" ${[...new Set(claim.sources)].map((label) => `[${label}]`).join("")}`;
-    if (denies || invents) statement = `Your note says: "${closestSentence(`${question} ${statement}`, cited)?.text ?? cited[0].text}"`;
+    if (mixed || denies || invents) {
+      const near = closestSentence(`${question} ${statement}`, cited) ?? { text: cited[0].text, source: cited[0] };
+      return `Your note ${mixed ? `"${near.source.title}" ` : ""}says: "${near.text}" [${near.source.label}]`;
+    }
     return `${statement} ${[...new Set(claim.sources)].map((label) => `[${label}]`).join("")}`;
   }).join("\n\n");
   // Asked for deadlines, the model often leaves one out, sometimes the nearest. Dated deadline sentences from notes it did not cite are added.
   if (limit === 5 && DUE.test(question)) {
     const named = [...words(question)].filter((word) => !/^(?:due|deadlines?|first|week|month|today|tomorrow|next|list|all|which|there|any)$/.test(word));
+    const days = askedDays(question, today), asked = (sentence: string) => { const day = days && dateIn(sentence, today); return !days || !!day && day >= days[0] && day <= days[1]; };
     const cited = new Set(sources.filter((source) => labels.includes(source.label)).map((source) => source.noteId)), missed: string[] = [];
     for (const source of named.length ? [] : sources) {
-      const sentence = cited.has(source.noteId) ? undefined : source.text.split(/\n+|(?<=[.!?])\s+/).find((part) => DUE.test(part) && /\d/.test(part) && HAS_TIME.test(part));
+      const sentence = cited.has(source.noteId) ? undefined : source.text.split(/\n+|(?<=[.!?])\s+/).find((part) => DUE.test(part) && /\d/.test(part) && HAS_TIME.test(part) && asked(part));
       if (sentence && missed.length < 5) { missed.push(`Your note "${source.title}" says: "${sentence.trim()}" [${source.label}]`); cited.add(source.noteId); }
     }
     if (missed.length) return { answer: [text, ...missed].join("\n\n"), kind: parsed.kind, warnings: [] };

@@ -45,6 +45,8 @@ const question = 'i wanna research about what to do on SDC Hackathon it has 2 th
     await page.screenshot({ path: 'work/screenshots/agent-research-fallback.png', fullPage: true });
     await page.getByRole('button', { name: 'Look in my notes', exact: true }).click();
     await page.locator('.agent-plan').waitFor({ state: 'detached' });
+    await page.locator('.chat-turn .chat-answer-text').waitFor({ timeout: 60000 });
+    assert.equal(await page.locator('.chat-turn .chat-error').count(), 0, 'The notes reply arrived without an error');
     assert.equal(await page.locator('.chat-question p').innerText(), 'Plan my day using my unfinished tasks.');
     assert.equal(await page.locator('.chat-turn').count(), 1, 'The same message is answered again from the notes');
     assert.deepEqual((await page.evaluate(() => window.notelah.load())).state, original);

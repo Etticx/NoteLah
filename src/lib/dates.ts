@@ -37,7 +37,8 @@ export function relativeDay(value: string, today = localDate()): string {
   return value === today ? "today" : value === shiftDay(today, 1) ? "tomorrow" : friendlyDay(value);
 }
 
-const spoken: [RegExp, string][] = [[/\b(?:half an hour|setengah jam|half hour)\b/gi, "30 minutes"], [/\band a half hours?\b/gi, ".5 hours"], [/\bsejam\b/gi, "1 jam"], [/\b(?:an?|one|satu)(?=[\s-]*(?:hours?|jam|\.5 hours))/gi, "1"], [/\b(?:two|dua)(?=[\s-]*(?:hours?|jam|\.5 hours))/gi, "2"], [/\b(?:three|tiga)(?=[\s-]*(?:hours?|jam|\.5 hours))/gi, "3"], [/\b(?:four|empat)(?=[\s-]*(?:hours?|jam|\.5 hours))/gi, "4"], [/(\d)\s+\.5/g, "$1.5"]];
+const spoken: [RegExp, string][] = [[/\b(?:half an hour|setengah jam|half hour)\b/gi, "30 minutes"], [/\band a half hours?\b/gi, ".5 hours"], [/\bsejam\b/gi, "1 jam"], [/\b(?:an?|one|satu)(?=[\s-]*(?:hours?|jam|\.5 hours))/gi, "1"], [/\b(?:two|dua)(?=[\s-]*(?:hours?|jam|\.5 hours))/gi, "2"], [/\b(?:three|tiga)(?=[\s-]*(?:hours?|jam|\.5 hours))/gi, "3"], [/\b(?:four|empat)(?=[\s-]*(?:hours?|jam|\.5 hours))/gi, "4"], [/(\d)\s+\.5/g, "$1.5"],
+  ...Object.entries({ "forty[\\s-]five": 45, "lima belas": 15, "dua puluh": 20, "tiga puluh": 30, five: 5, ten: 10, fifteen: 15, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, ninety: 90, lima: 5, sepuluh: 10 }).map(([word, value]): [RegExp, string] => [new RegExp(`\\b${word}(?=[\\s-]*(?:minutes?|mins?|minit)\\b)`, "gi"), String(value)])];
 /** Minutes the user says they have ("I have 2 hours", "1h30m", "setengah jam"), within the planner's limits. */
 export function minutesIn(text: string, fallback = 240): number {
   const plain = spoken.reduce((result, [pattern, value]) => result.replace(pattern, value), text);
@@ -48,6 +49,12 @@ export function minutesIn(text: string, fallback = 240): number {
 const TOMORROW = "(?:tomorrow|tmr|tmrw|tomoro|esok)";
 /** "What should I do tomorrow?" plans tomorrow. "Plan my day, slides are due tomorrow" and "finish it by tomorrow" still plan today. */
 export function planDayIn(text: string, today = localDate()): string {
-  const asked = new RegExp(`\\b(?:plan|do|schedule|rancang|susun|buat)\\b[^,.;?!]{0,20}(?<!\\b(?:by|due|before|until|is|are|sebelum)\\s)\\b${TOMORROW}\\b(?!['’]s)|^${TOMORROW}\\b[^.;?!]{0,30}\\b(?:plan|do|buat)\\b`, "i");
+  // "do" and "buat" stay close to the day: "do slides for class tomorrow" is about the class. So is "plan slides for the meeting tomorrow".
+  const asked = new RegExp(`(?:\\b(?:plan|schedule|rancang|susun)\\b[^,.;?!]{0,80}|\\b(?:do|buat)\\b[^,.;?!]{0,20})(?<!\\b(?:by|due|before|until|is|are|sebelum)\\s)(?<!\\bfor (?:the|my|our|an?) (?:\\w+ ){1,3})\\b${TOMORROW}\\b(?!['’]s)|^${TOMORROW}\\b[^.;?!]{0,30}\\b(?:plan|do|buat)\\b`, "i");
   return asked.test(text) ? shiftDay(today, 1) : today;
+}
+/** The day a list should move to ("move this plan to tomorrow", "add it to today"). `only` means the message asks for nothing else. */
+export function movesTo(text: string, today = localDate()): { day: string; only: boolean } | null {
+  const match = new RegExp(`^(\\W*(?:(?:pls|please|can you|ok|okay|yes)\\W+)*)(?:move|put|add|save|change|shift|do|make|schedule) (?:it|them|this|these|those|all|everything|the|my)(?: (?:plan|list|tasks?|all))? (?:(?:to|for|on|into) )?(?:(${TOMORROW})|today|hari ini)\\b(?!['’]s)(.*)$`, "i").exec(text.trim());
+  return match && { day: match[2] ? shiftDay(today, 1) : today, only: /^\W*(?:pls|please)?\W*$/i.test(match[3]) };
 }

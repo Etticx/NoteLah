@@ -303,8 +303,15 @@ test("a denial the note does not contain, or a code no note mentions, never reac
   const label = two.find((source) => source.text.startsWith("Database"))!.label;
   const mixed = checkedAnswer(JSON.stringify({ claims: [{ text: "The final report is due on Wednesday 30 December.", sources: [label] }], kind: "answer" }), two, 5, "what is due this week").answer;
   assert.match(mixed, /says: "Due on Wednesday 30 December\."/); assert.doesNotMatch(mixed.split("\n")[0], /final report/, "One note's date is not given to another note's task");
-  const partial = (question: string) => checkedAnswer(JSON.stringify({ claims: [{ text: "The final report is due on 15 January.", sources: [two.find((source) => source.label !== label)!.label] }], kind: "answer" }), two, 5, question).answer;
+  const partial = (question: string) => checkedAnswer(JSON.stringify({ claims: [{ text: "The final report is due on 15 January.", sources: [two.find((source) => source.label !== label)!.label] }], kind: "answer" }), two, 5, question, "2026-12-25").answer;
   assert.match(partial("what is due this week?"), /30 December/, "A deadline the model left out is added");
+  for (const [question, included] of [["what is due today?", false], ["what is due next week?", true], ["what is due this month?", true], ["what is due next month?", false], ["what are all the deadlines?", true]] as const) assert.equal(partial(question).includes("30 December"), included, question);
+  const reply = (text: string, notes: [string, string][], question: string, labels = [1]) => {
+    const list = notes.map(([id, body], i) => ({ ...retrieved([chunk(id, body)], "x", [1, 0])[0], label: i + 1 }));
+    return checkedAnswer(JSON.stringify({ claims: [{ text, sources: labels }], kind: "answer" }), list, 1, question, "2026-12-25").answer;
+  };
+  assert.equal(reply("Laporan tiada tarikh akhir.", [["a", "Laporan tiada tarikh akhir. Mesyuarat pada 9 Januari."]], "Bila laporan perlu dihantar?"), "Laporan tiada tarikh akhir. [1]", "A supported 'no deadline' stays");
+  assert.equal(reply("The poster and rubric are due.", [["Lab Rules", "Bring your badge."], ["Project Plan", "The report is due 9 Jan."], ["Poster", "Submit a poster and rubric on Friday."]], "Which report deadline is it?", [1, 2]), 'Your note "Project Plan" says: "The report is due 9 Jan." [2]', "The quote keeps its own title and citation");
   assert.doesNotMatch(partial("when is the report due and list details"), /30 December/, "Only when no particular thing was asked about");
   const giveUp = (question: string) => checkedAnswer(JSON.stringify({ claims: [], kind: "insufficient" }), sources, 1, question);
   assert.match(giveUp("which style for references").answer, /exact answer.*APA style/); assert.equal(giveUp("which style for references").kind, "insufficient");
@@ -318,4 +325,11 @@ test("a question that names its topic is searched even when it contains 'it' or 
   assert.ok((await resolve("when is that due?")).clarification);
   const followUp = await resolve("How many people can join it?", [{ question: "When is the hackathon?", answer: "Friday" }]);
   assert.match(followUp.question, /people can join it.*hackathon/); assert.equal(followUp.clarification, null);
+});
+
+test("a question that names its own topic is searched as typed, whatever was asked before", async () => {
+  const model = new Ollama(); model.request = async () => { throw new Error("no rewrite needed"); };
+  const ask = (question: string) => resolveQuestion(model, { question, history: [{ question: "When is the hackathon?", answer: "Friday [1]" }], folderId: null, chatModel: "chat", embeddingModel: "embed" }, new AbortController().signal);
+  for (const question of ["explain 2nf and 3nf and why they matter", "Does the group talk have a time limit and is it long?"]) assert.deepEqual(await ask(question), { question, rewritten: false, clarification: null });
+  assert.match((await ask("how many people can join it?")).question, /hackathon/, "Here 'it' needs the earlier topic");
 });

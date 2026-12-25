@@ -5,8 +5,8 @@ import { ArrowUp, ArrowUpRight, MessageCircle, Square } from "lucide-react";
 import Modal from "./dialog";
 import type { Note, WorkspaceState } from "@/lib/model";
 import type { ChatIntent, RagReply, RagSource } from "@/lib/rag-types";
-import type { AgentReply, AgentReceipt } from "@/lib/agent-types";
-import { localDate, minutesIn, planDayIn, shiftDay } from "@/lib/dates";
+import { proposalRows, type AgentReply, type AgentReceipt } from "@/lib/agent-types";
+import { localDate, minutesIn, movesTo, planDayIn, shiftDay } from "@/lib/dates";
 import AgentPlan from "./agent-plan";
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
@@ -22,7 +22,7 @@ function taskAnswer(question: string, state: WorkspaceState) {
   const overdue = open.filter((task) => task.plannedDate && task.plannedDate < today), planned = open.filter((task) => task.plannedDate === day);
   if (/\boverdue\b/i.test(question)) return line("Overdue", overdue) || "Nothing is overdue.";
   const label = day === today ? "Today" : "Tomorrow", rest = /\b(?:today|tomorrow|tmr|esok|hari ini)\b/i.test(question) ? [] : open.filter((task) => !overdue.includes(task) && !planned.includes(task));
-  return [day === today ? line("Overdue", overdue) : "", line(label, planned) || (rest.length || overdue.length ? "" : `You have nothing planned for ${label.toLowerCase()}.`), line("Later", rest)].filter(Boolean).join("\n\n");
+  return [day === today ? line("Overdue", overdue) : "", line(label, planned) || (rest.length || day === today && overdue.length ? "" : `You have nothing planned for ${label.toLowerCase()}.`), line("Later", rest)].filter(Boolean).join("\n\n");
 }
 /** Chat cannot set a reminder or tick a task, so it says where to do that instead of guessing. */
 function cannotDo(message: string) {
@@ -42,7 +42,7 @@ export default function ChatWorkspace({ state, enabled, visible, handoff, onHand
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [source, setSource] = useState<{ note: Note; passage: RagSource } | null>(null);
-  const initialized = useRef(false);
+  const initialized = useRef(false), stopped = useRef(false);
   const end = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   // Another day chosen on Today applies to the goal typed there, not to later messages.
@@ -75,7 +75,7 @@ export default function ChatWorkspace({ state, enabled, visible, handoff, onHand
     if (!window.notelah || !enabled || busy || applying || !text || !models || !ready) return;
     pendingSend.current = null;
     const day = chosenDay.current ?? planDayIn(text); chosenDay.current = null;
-    setBusy(true); setError("");
+    setBusy(true); setError(""); stopped.current = false;
     const index = replace ?? turns.length, earlier = turns.slice(0, index);
     const update = (change: Partial<Turn>) => setTurns((current) => current.map((turn, i) => i === index ? { ...turn, ...change } : turn));
     setTurns((current) => replace === undefined ? [...current, { question: text, intent: chosenIntent }] : current.map((turn, i) => i === index ? { question: text, intent: chosenIntent } : turn));
@@ -88,19 +88,24 @@ export default function ChatWorkspace({ state, enabled, visible, handoff, onHand
       // A short reply to "Which one do you mean?" completes the question that was asked.
       if (!chosenIntent && last?.reply?.kind === "clarification" && text.split(/\s+/).length <= 6 && !/^\W*(?:never ?mind|ok|thanks?|nothing)\b/i.test(text)) { common.question = `${last.question} (${text})`; chosenIntent = "notes"; }
       const intent = chosenIntent ?? await window.notelah.chatRoute({ message: text, chatModel: models.chat, previous: last ? { message: last.question, intent: last.intent! } : null });
+      // Stop can arrive after the message was sorted but before the next request starts.
+      if (stopped.current) throw new Error("Stopped.");
       update({ intent });
       if (intent === "notes") {
         const history = earlier.filter((turn) => turn.reply || turn.agent).slice(-4).map((turn) => ({ question: turn.goal ?? turn.question, answer: turn.reply?.answer ?? `Suggested steps: ${[...turn.agent!.draftTasks ?? [], ...turn.agent!.items].map((task) => task.title).join("; ")}`.slice(0, 2000) }));
         update({ reply: await window.notelah.chatAsk({ ...common, history }) });
       } else if (intent !== "greeting") {
         const list = intent === "change" ? earlier.filter((turn) => turn.agent && turn.agent.kind !== "clarification").at(-1) : undefined;
-        const goal = list?.goal ?? text, previous = [...(list?.agent?.draftTasks ?? []).map((task) => ({ title: task.title, note: task.note.split("\n\nAI-suggested")[0] })), ...(list?.agent?.items ?? []).map((task) => ({ title: task.title, note: "", taskId: task.taskId, minutes: task.minutes }))];
+        const goal = list?.goal ?? text, previous = list ? proposalRows(list.agent!).map((row) => ({ title: row.title, note: row.note.split("\n\nAI-suggested")[0], ...(row.taskId ? { taskId: row.taskId, minutes: row.minutes } : {}) })) : [];
         update({ goal });
-        update({ agent: await window.notelah.agentPlan({
+        const agent = await window.notelah.agentPlan({
           ...common, question: goal, intent: list ? list.agent!.kind === "plan" ? "plan" : "breakdown" : intent === "plan" ? "plan" : "breakdown",
-          date: list?.agent?.date ?? day, minutes: minutesIn(text, list?.agent?.minutes), history: [],
-          preference: "", ...(list ? { change: { request: text.slice(0, 500), previous: previous.slice(0, 20) } } : {}),
-        }) });
+          date: list ? movesTo(text)?.day ?? list.agent!.date : day, minutes: minutesIn(text, list?.agent?.minutes), history: [],
+          preference: "", ...(list ? { change: { request: text.slice(0, 500), previous: previous.slice(0, 20), assumptions: list.agent!.assumptions } } : {}),
+        });
+        update({ agent });
+        // The changed list replaces the old one, so only one of them can be added.
+        if (list && agent.token) setTurns((current) => current.map((turn, i) => i === earlier.lastIndexOf(list) && turn.agent && !turn.receipt ? { ...turn, agent: { ...turn.agent, token: null } } : turn));
       }
     } catch (error) { update({ error: errorMessage(error) }); }
     finally { setBusy(false); }
@@ -138,7 +143,7 @@ export default function ChatWorkspace({ state, enabled, visible, handoff, onHand
           {turn.reply && <div className="chat-answer">
             <p className="chat-answer-text">{answerText(turn.reply)}</p>
             {turn.reply.kind === "inference" && <p className="chat-help">This is my best guess from your notes.</p>}
-            {turn.reply.kind === "insufficient" && turn.reply.warnings.map((warning, i) => <p className="chat-help" key={i}>{warning}</p>)}
+            {turn.reply.warnings.map((warning, i) => <p className="chat-help" key={i}>{warning}</p>)}
           </div>}
           {turn.agent && <AgentPlan reply={turn.agent} receipt={turn.receipt} undone={turn.undone} disabled={busy || applying || !enabled} mayBeQuestion={looksLikeQuestion.test(turn.question)} onOpenDay={onOpenDay} onAskNotes={() => void send(turn.question, "notes", index)} onApply={() => void planAction(index, "apply", turn.agent!.token!)} onUndo={() => void planAction(index, "undo", turn.receipt!.token)} onDismiss={() => setTurns(current => current.map((t, i) => i === index ? { ...t, agent: { ...t.agent!, token: null } } : t))} />}
           {busy && !turn.error && !turn.reply && !turn.agent && turn.intent !== "greeting" && <div className="chat-progress" role="status"><span className="saving-dot" />{turn.intent ? working[turn.intent] : "Thinking…"}</div>}
@@ -148,11 +153,11 @@ export default function ChatWorkspace({ state, enabled, visible, handoff, onHand
         <div ref={end} className="chat-end" />
       </div>
       <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); if (blocked || !question.trim()) return; setQuestion("");
-        const listed = turns.length - 1, waiting = turns[listed]?.agent?.token && !turns[listed].receipt;
-        if (waiting && confirms.test(question)) { void planAction(listed, "apply", turns[listed].agent!.token!); return; }
+        const listed = turns.length - 1, waiting = turns[listed]?.agent?.token && !turns[listed].receipt, waitingDay = turns[listed]?.agent?.date;
+        if (waiting && confirms.test(question) && (movesTo(question)?.day ?? waitingDay) === waitingDay) { void planAction(listed, "apply", turns[listed].agent!.token!); return; }
         void send(question.trim()); }}>
         <textarea ref={input} aria-label="Message" placeholder="Ask about your notes, or say what you need to do" value={question} maxLength={2000} rows={1} onChange={(e) => setQuestion(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
-        {busy ? <button key="stop" type="button" className="chat-send" aria-label="Stop" title="Stop" onClick={() => void window.notelah!.chatCancel()}><Square size={14} /></button> : <button key="send" className="chat-send" aria-label="Send" title="Send" disabled={blocked || !question.trim()}><ArrowUp size={18} /></button>}
+        {busy ? <button key="stop" type="button" className="chat-send" aria-label="Stop" title="Stop" onClick={() => { stopped.current = true; void window.notelah!.chatCancel(); }}><Square size={14} /></button> : <button key="send" className="chat-send" aria-label="Send" title="Send" disabled={blocked || !question.trim()}><ArrowUp size={18} /></button>}
       </form>
     </div>}
     <Modal open={!!source} onOpenChange={(open) => !open && setSource(null)} title={source?.note.title ?? "Source"} className="note-editor-modal">{source && <>{source.passage.page && <p className="chat-source-label">PDF page {source.passage.page}</p>}<pre className="chat-source-preview">{source.passage.text}</pre>{source.note.file?.extension === "pdf" && <button className="button secondary" onClick={async () => { try { await window.notelah!.openNoteFile(source.note.id); } catch (e) { setError((e as Error).message); } }}>Open PDF<ArrowUpRight size={14} /></button>}</>}</Modal>

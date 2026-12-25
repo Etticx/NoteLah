@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { movesTo } from "../src/lib/dates";
 
 const tools = z.enum(["list_tasks", "get_task", "search_notes", "propose_plan", "propose_tasks", "ask_user"]);
 const item = z.object({ taskId: z.string().uuid(), minutes: z.number().int().min(5).max(480), reason: z.string().trim().min(1).max(400) }).strict();
@@ -8,7 +9,7 @@ const envelope = z.object({ tool: tools, query: z.unknown().optional(), taskId: 
 const counts: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, satu: 1, dua: 2, tiga: 3 };
 const position = (word: string, length: number) => { const index = ["first", "second", "third", "fourth", "fifth", "sixth"].indexOf(word); return word === "last" || word === "terakhir" ? length - 1 : index >= 0 ? index : parseInt(word, 10) - 1; };
 const POSITION = "first|second|third|fourth|fifth|sixth|last|terakhir|[1-9](?:st|nd|rd|th)?";
-export const isAddition = (request: string) => /^\W*(?:(?:pls|please|can you|ok|okay|and|also|tolong)\s+)*(?:add|include|tambah)\b/i.test(request);
+export const isAddition = (request: string) => !movesTo(request) && /^\W*(?:(?:pls|please|can you|ok|okay|and|also|tolong)\s+)*(?:add|include|tambah)\b/i.test(request);
 export const isShorter = (request: string) => /\b(?:shorter|too (?:many|long|much)|fewer|less|cut (?:it|this) down|pendek(?:kan)?|kurang(?:kan)?)\b/i.test(request);
 const significant = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []);
 export const sharesWord = (a: string, b: string) => { const words = significant(b); return [...significant(a)].some((word) => words.has(word)); };
@@ -16,6 +17,9 @@ export const sharesWord = (a: string, b: string) => { const words = significant(
 export function editList<T extends { title: string }>(list: T[], request: string): T[] | null {
   const text = request.toLowerCase(), at = [...text.matchAll(new RegExp(`\\b(${POSITION})\\b`, "g"))].map((match) => position(match[1], list.length)).filter((index) => index >= 0 && index < list.length);
   let next: T[] | null = null;
+  if (movesTo(text)?.only) return [...list];
+  // "Remove the second and add a conclusion" asks for more than one edit, so doing only the first would drop the rest.
+  if ((text.match(/\b(?:add|include|tambah|remove|delete|drop|skip|take out|buang|swap|move|put|rename|replace|change|split)\b/g) ?? []).length > 1) return null;
   if (isAddition(text) || /\b(?:minutes?|mins?|hours?|hrs?|jam|minit)\b/.test(text)) return null;
   if (/\b(?:remove|delete|drop|skip|take out|buang)\b/.test(text)) {
     const several = /\b(first|last)\s+(\d|two|three|four|five)\b/.exec(text);
@@ -25,8 +29,10 @@ export function editList<T extends { title: string }>(list: T[], request: string
       : at.length ? list.filter((_, index) => !at.includes(index)) : named.length === 1 ? list.filter((task) => task !== named[0]) : null;
   } else if (/\bswap\b/.test(text) && at.length === 2) {
     next = [...list]; [next[at[0]], next[at[1]]] = [next[at[1]], next[at[0]]];
-  } else if (/\b(?:put|move|do|start with)\b/.test(text) && at.length === 2) {
-    next = [...list]; next.splice(at[1], 0, ...next.splice(at[0], 1));
+  } else if (/\b(?:put|move|do|start with)\b/.test(text) && at.length === 2 && at[0] !== at[1]) {
+    const beside = /\b(before|after|sebelum|selepas)\b/.exec(text)?.[1];
+    next = [...list]; const [moved] = next.splice(at[0], 1);
+    next.splice(beside ? next.indexOf(list[at[1]]) + (beside === "after" || beside === "selepas" ? 1 : 0) : at[1], 0, moved);
   } else if (/\b(?:put|move|do|start with)\b/.test(text) && /\b(?:first|top)\b/.test(text)) {
     const named = list.filter((task) => sharesWord(task.title, text));
     next = named.length === 1 ? [named[0], ...list.filter((task) => task !== named[0])] : null;
