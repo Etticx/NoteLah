@@ -129,6 +129,8 @@ A cosine score is not a confidence percentage. Something always ranks first, eve
 
 This check proves that source 1 exists. It does **not** prove that source 1 supports the claim. Open the source and read it.
 
+Testing with 91 questions showed the gap. The note said "references in APA style", and the model answered "You do not need APA style [1]". So `checkedAnswer` also compares words. If the answer says "not" and the note never does, or the answer has a number that is not in the note, the app shows the note's own sentence instead. This catches common slips, not every wrong answer.
+
 ## One question, traced
 
 These values come from a real run with `nomic-embed-text:latest` and `qwen3.5:2b-q4_K_M` on three made-up notes. To reproduce them, copy the script in the [appendix](#appendix-the-trace-script) to `work/rag-trace.ts` and run it from the project folder:

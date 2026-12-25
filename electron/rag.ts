@@ -195,7 +195,7 @@ export class RagService {
 
       // 4. Keep only the selected folder, before ranking, so other folders cannot influence the result.
       const scoped = inFolder(index.chunks, request.folderId);
-      if (!scoped.length) return reply("There is no searchable text in this scope yet. Add a written note, text document, or text-based PDF first.", "insufficient", [], index.warnings);
+      if (!scoped.length) return reply("You have no notes to search yet. Write a note or import a document first.", "insufficient", [], index.warnings);
 
       // 5. Retrieve: rank chunks by keywords and by meaning, then combine the two rankings.
       this.progress("Searching your notes");
@@ -205,8 +205,10 @@ export class RagService {
       // 6. Choose the passages that fit in the space the prompt has left.
       const budget = PROMPT_BYTES - promptBytes(request.question, searchQuestion, []);
       if (budget < 500) throw new Error("The question exceeds the local context budget. Try a shorter question.");
-      const sources = selectContext(scoped, ranked.candidates, budget);
-      if (!sources.length) return reply("I could not find passages that fit this question and the local context budget. Try a shorter, more specific question.", "insufficient", [], index.warnings);
+      // The small model misses a single fact among many passages.
+      const limit = answerLimit(request.question);
+      const sources = selectContext(scoped, ranked.candidates, budget, limit === 1 ? 4 : 16);
+      if (!sources.length) return reply("I couldn't find that in your notes.", "insufficient", [], index.warnings);
       if (promptBytes(request.question, searchQuestion, sources) > PROMPT_BYTES) throw new Error("The selected passages exceed the local context budget.");
 
       // 7. Generate an answer from those passages only.
@@ -216,7 +218,7 @@ export class RagService {
       this.requireUnchanged(state, "Your notes changed while answering. Ask again for an up-to-date answer.");
 
       // 8. Withhold the answer unless its format and citations are valid.
-      const checked = checkedAnswer(response.message.content, sources, answerLimit(request.question));
+      const checked = checkedAnswer(response.message.content, sources, limit, `${request.question} ${rewritten ? searchQuestion : ""}`);
       const warnings = [...index.warnings, ...checked.warnings];
       if (response.done_reason === "length") warnings.push("The answer reached its output limit and may be incomplete.");
       return reply(checked.answer, checked.kind, sources, warnings);
@@ -253,7 +255,9 @@ export class RagService {
   private async rank(chunks: Chunk[], question: string, embeddingModel: string, signal: AbortSignal, minSimilarity?: number) {
     const [vector] = await this.ollama.embed(embeddingModel, [questionInput(question)], signal);
     // Something always ranks first, so a caller that must not receive off-topic passages sets a minimum.
-    const eligible = minSimilarity ? chunks.filter((chunk) => cosine(chunk.vector, vector) >= minSimilarity) : chunks;
+    // "Chapter 4" or "lab 2" in both texts is on topic even when a short goal scores low.
+    const numbered = question.toLowerCase().match(/\b\p{L}{3,} \d+\b/gu) ?? [];
+    const eligible = minSimilarity ? chunks.filter((chunk) => cosine(chunk.vector, vector) >= minSimilarity || numbered.some((name) => new RegExp(`\\b${name}\\b`, "i").test(chunk.text))) : chunks;
     return rankCandidates(eligible, question, vector);
   }
   private async generate(request: RagRequest, searchQuestion: string, sources: RagReply["sources"], signal: AbortSignal) {

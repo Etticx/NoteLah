@@ -37,13 +37,17 @@ export function relativeDay(value: string, today = localDate()): string {
   return value === today ? "today" : value === shiftDay(today, 1) ? "tomorrow" : friendlyDay(value);
 }
 
-/** Minutes the user says they have ("I have 2 hours"), within the planner's limits. */
+const spoken: [RegExp, string][] = [[/\b(?:half an hour|setengah jam|half hour)\b/gi, "30 minutes"], [/\band a half hours?\b/gi, ".5 hours"], [/\bsejam\b/gi, "1 jam"], [/\b(?:an?|one|satu)(?=[\s-]*(?:hours?|jam|\.5 hours))/gi, "1"], [/\b(?:two|dua)(?=[\s-]*(?:hours?|jam|\.5 hours))/gi, "2"], [/\b(?:three|tiga)(?=[\s-]*(?:hours?|jam|\.5 hours))/gi, "3"], [/\b(?:four|empat)(?=[\s-]*(?:hours?|jam|\.5 hours))/gi, "4"], [/(\d)\s+\.5/g, "$1.5"]];
+/** Minutes the user says they have ("I have 2 hours", "1h30m", "setengah jam"), within the planner's limits. */
 export function minutesIn(text: string, fallback = 240): number {
-  const match = /(\d+(?:\.\d+)?)[\s-]*(hours?|hrs?|h|jam|minutes?|mins?|minit)\b/i.exec(text);
-  return match ? Math.min(480, Math.max(5, Math.round(Number(match[1]) * (/^[hj]/i.test(match[2]) ? 60 : 1)))) : fallback;
+  const plain = spoken.reduce((result, [pattern, value]) => result.replace(pattern, value), text);
+  const hours = /(\d+(?:\.\d+)?)[\s-]*(?:hours?|hrs?|h|jam)(?![a-z])/i.exec(plain), minutes = /(\d+)[\s-]*(?:minutes?|mins?|minit|m)\b/i.exec(plain);
+  return hours || minutes ? Math.min(480, Math.max(5, Math.round(Number(hours?.[1] ?? 0) * 60 + Number(minutes?.[1] ?? 0)))) : fallback;
 }
 
-/** "Plan tomorrow" plans tomorrow. "Plan my day, slides are due tomorrow" still plans today. */
+const TOMORROW = "(?:tomorrow|tmr|tmrw|tomoro|esok)";
+/** "What should I do tomorrow?" plans tomorrow. "Plan my day, slides are due tomorrow" and "finish it by tomorrow" still plan today. */
 export function planDayIn(text: string, today = localDate()): string {
-  return /\bplan\b[^,.;?!]{0,20}\btomorrow\b(?!['’]s)/i.test(text) ? shiftDay(today, 1) : today;
+  const asked = new RegExp(`\\b(?:plan|do|schedule|rancang|susun|buat)\\b[^,.;?!]{0,20}(?<!\\b(?:by|due|before|until|is|are|sebelum)\\s)\\b${TOMORROW}\\b(?!['’]s)|^${TOMORROW}\\b[^.;?!]{0,30}\\b(?:plan|do|buat)\\b`, "i");
+  return asked.test(text) ? shiftDay(today, 1) : today;
 }

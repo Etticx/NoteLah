@@ -13,9 +13,10 @@ type Props = {
   onImport: (folderId: string | null) => void; onOpenFile: (id: string) => void;
   onDropFiles: (folderId: string | null, files: File[]) => void;
   onDraftDirty: (dirty: boolean) => void;
+  openNote: Note | null; onNoteOpened: () => void;
 };
 
-export default function NotesWorkspace({ state, info, busy, onChange, onImport, onDropFiles, onOpenFile, onDraftDirty }: Props) {
+export default function NotesWorkspace({ state, info, busy, onChange, onImport, onDropFiles, onOpenFile, onDraftDirty, openNote, onNoteOpened }: Props) {
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const canImport = !busy && info?.mode === "desktop";
@@ -36,6 +37,8 @@ export default function NotesWorkspace({ state, info, busy, onChange, onImport, 
   const selectedFolder = state.folders.find((folder) => folder.id === folderId);
   const visible = state.notes.filter((note) => (folderId === "all" || (folderId === "inbox" ? note.folderId === null : note.folderId === folderId)) && `${note.title}\n${note.body}`.toLowerCase().includes(query.trim().toLowerCase()));
   const changeDirty = (dirty: boolean) => { setDraftDirty(dirty); onDraftDirty(dirty); };
+  // A note chosen in search opens here.
+  useEffect(() => { if (!openNote) return; if (!draftDirty || window.confirm("Discard unsaved note changes?")) setEditing({ note: openNote, isNew: false }); onNoteOpened(); }, [openNote]); // eslint-disable-line react-hooks/exhaustive-deps
   const closeEditor = () => { if (draftDirty && !window.confirm("Discard unsaved note changes?")) return; setEditing(null); };
 
   return <>

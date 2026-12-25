@@ -100,12 +100,12 @@ const unranked = (id: string, score: number): Candidate => ({ id, score, bm25Ran
 const comparable = (text: string) => text.replace(/\s+/g, " ");
 
 /** Turns ranked chunks into the numbered passages the model reads, in three passes that each stop at the budget. */
-export function selectContext(chunks: Chunk[], candidates: Candidate[], budgetBytes = 5500): RagSource[] {
+export function selectContext(chunks: Chunk[], candidates: Candidate[], budgetBytes = 5500, maxPassages = 16): RagSource[] {
   if (!candidates.length) return [];
   const byId = new Map(chunks.map((chunk) => [chunk.id, chunk]));
   const ranks = new Map(candidates.map((candidate) => [candidate.id, candidate]));
   const selected = new Map<string, RagSource>();
-  const fits = (sources: RagSource[]) => { const result = finalize(sources); return result.length <= 16 && contextBytes(result) <= budgetBytes; };
+  const fits = (sources: RagSource[]) => { const result = finalize(sources); return result.length <= maxPassages && contextBytes(result) <= budgetBytes; };
 
   // Pass 1: the whole leading document, if it is short and clearly the right one.
   const whole = leadingDocument(chunks, candidates[0], ranks);

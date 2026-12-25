@@ -1,6 +1,6 @@
 import type { RagSource } from "./rag-types";
 
-export type AgentRequest = { question: string; intent?: "plan" | "breakdown"; chatModel: string; embeddingModel: string; folderId: string | null; date: string; minutes: number; preference: string; change?: { request: string; previous: { title: string; note: string }[] }; history: { question: string; summary: string }[] };
+export type AgentRequest = { question: string; intent?: "plan" | "breakdown"; chatModel: string; embeddingModel: string; folderId: string | null; date: string; minutes: number; preference: string; change?: { request: string; previous: { title: string; note: string; taskId?: string; minutes?: number }[] }; history: { question: string; summary: string }[] };
 export type AgentStep = { tool: string; detail: string };
 export type PlanItem = { taskId: string; title: string; previousDate: string | null; minutes: number; reason: string };
 export type AgentDraftTask = { id: string; title: string; note: string };
