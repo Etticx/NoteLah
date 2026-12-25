@@ -90,7 +90,7 @@ else {
         headers.set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-src 'none'");
         return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
       });
-      window = new BrowserWindow({ width: 1240, height: 850, minWidth: 850, minHeight: 620, title: "NoteLah", icon: path.join(app.getAppPath(), "assets/icon.png"), backgroundColor: "#ffffff", autoHideMenuBar: true, show: false, webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+      window = new BrowserWindow({ width: 1240, height: 850, minWidth: 850, minHeight: 620, title: "NoteLah", icon: path.join(app.getAppPath(), "assets/icon.png"), backgroundColor: "#fefefd", autoHideMenuBar: true, show: false, webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true } });
       if (process.platform === "win32" && app.isPackaged) {
         // Portable builds run from a temporary folder that is removed on exit.
         const launcher = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
@@ -200,7 +200,7 @@ else {
       tray.setToolTip("NoteLah");
       tray.setContextMenu(Menu.buildFromTemplate([{ label: "Open NoteLah", click: showWindow }, { label: "Quick add (Ctrl+Shift+Space)", click: toggleCapture }, { type: "separator" }, { label: "Quit NoteLah", click: () => app.quit() }]));
       tray.on("click", showWindow);
-      captureWindow = new BrowserWindow({ width: 560, height: 64, frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: true, show: false, backgroundColor: "#ffffff", webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+      captureWindow = new BrowserWindow({ width: 560, height: 64, frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: true, show: false, backgroundColor: "#fefefd", webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true } });
       captureWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       captureWindow.webContents.on("will-navigate", (event) => event.preventDefault());
       captureWindow.on("blur", () => captureWindow?.hide());
