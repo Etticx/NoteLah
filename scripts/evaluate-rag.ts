@@ -7,7 +7,7 @@ import path from "node:path";
 import { Ollama } from "../electron/ollama";
 import { structuredChunks } from "../electron/chunking";
 import { mean, recallAtK, reciprocalRank } from "../electron/evaluation";
-import { rankCandidates, selectContext, type Chunk, type RetrievalMode } from "../electron/retrieval";
+import { documentInput, questionInput, rankCandidates, selectContext, type Chunk, type RetrievalMode } from "../electron/retrieval";
 
 const documents = [
   { id: "resume", title: "Candidate resume", text: "# Education\nBachelor of Information Systems, specializing in Intelligent Systems Engineering, at Example University.\n# Skills\nPython, TypeScript, SQL, FastAPI and XGBoost.\n# Projects\nDeveloped a credit risk prediction system with machine learning and SHAP explanations. Built a personal desktop task tracker." },
@@ -52,12 +52,10 @@ async function main() {
     for (let start = 0; start < chunks.length; start += 8) {
       console.log(`Embedding evaluation fixtures ${start + 1}/${chunks.length}`);
       const batch = chunks.slice(start, start + 8);
-      const embedded = await ollama.embed(model, batch.map((chunk) => `search_document: ${chunk.title}
-${chunk.sectionHeading ?? ""}
-${chunk.text}`));
+      const embedded = await ollama.embed(model, batch.map((chunk) => documentInput(chunk.title, chunk)));
       batch.forEach((chunk, i) => { chunk.vector = embedded[i]; });
     }
-    vectors = await ollama.embed(model, cases.map((item) => `search_query: ${item.question}`));
+    vectors = await ollama.embed(model, cases.map((item) => questionInput(item.question)));
   }
   const embeddingMs = Math.round(performance.now() - embeddingStart);
   const section = (chunk: Pick<Chunk, "noteId" | "sectionHeading">) => `${chunk.noteId}:${chunk.sectionHeading}`;

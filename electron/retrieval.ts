@@ -3,25 +3,9 @@ import type { RagSource } from "../src/lib/rag-types";
 export type Chunk = Omit<RagSource, "bm25Rank" | "vectorRank" | "score" | "label"> & { vector: number[] };
 export function tokenize(text: string): string[] { return text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []; }
 
-// Character-bounded, word-boundary chunks with overlap; never joins separate PDF pages.
-export function chunkText(text: string, size = 1000, overlap = 150): string[] {
-  if (size < 2 || overlap < 0 || overlap >= size) throw new Error("Invalid chunk settings");
-  const clean = text.replace(/\r\n?/g, "\n").replace(/\u0000/g, "").trim();
-  const chunks: string[] = [];
-  let start = 0;
-  while (start < clean.length) {
-    let end = Math.min(start + size, clean.length);
-    if (end < clean.length) {
-      const boundary = Math.max(clean.lastIndexOf("\n", end), clean.lastIndexOf(" ", end));
-      if (boundary > start + size / 2) end = boundary;
-    }
-    const part = clean.slice(start, end).trim();
-    if (part) chunks.push(part);
-    if (end === clean.length) break;
-    start = Math.max(start + 1, end - overlap);
-  }
-  return chunks;
-}
+// Document and question use different prefixes because nomic-embed-text was trained with them.
+export function documentInput(title: string, piece: { sectionHeading: string | null; text: string }) { return `search_document: ${title}\n${piece.sectionHeading ?? ""}\n${piece.text}`; }
+export function questionInput(question: string) { return `search_query: ${question}`; }
 
 export function cosine(a: number[], b: number[]): number {
   if (!a.length || a.length !== b.length) throw new Error("Embedding dimensions changed. Rebuild the search index.");
@@ -30,7 +14,9 @@ export function cosine(a: number[], b: number[]): number {
   return aa && bb ? dot / Math.sqrt(aa * bb) : 0;
 }
 
+/** Keyword ranking: a rare word counts more, a repeated word counts less each time, a long chunk is penalised. */
 export function bm25(chunks: Chunk[], question: string): { id: string; score: number }[] {
+  const k1 = 1.2, b = 0.75;
   const terms = [...new Set(tokenize(question))];
   const docs = chunks.map((chunk) => tokenize(`${chunk.title}\n${chunk.sectionHeading ?? ""}\n${chunk.text}`));
   const average = docs.reduce((sum, words) => sum + words.length, 0) / (docs.length || 1);
@@ -43,12 +29,13 @@ export function bm25(chunks: Chunk[], question: string): { id: string; score: nu
       const tf = counts.get(term) ?? 0;
       const df = frequency.get(term)!;
       const idf = Math.log(1 + (docs.length - df + 0.5) / (df + 0.5));
-      score += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * words.length / (average || 1)));
+      score += idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * words.length / (average || 1)));
     }
     return { id: chunks[index].id, score };
   }).filter((row) => row.score > 0).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
 }
 
+/** Reciprocal rank fusion. It adds 1 / (k + rank), because BM25 and cosine scores are not on the same scale. */
 export function fuse(keyword: { id: string }[], semantic: { id: string }[], k = 60) {
   const scores = new Map<string, { id: string; score: number; bm25Rank: number | null; vectorRank: number | null }>();
   for (const [list, key] of [[keyword, "bm25Rank"], [semantic, "vectorRank"]] as const) {
@@ -74,7 +61,8 @@ export function keywordQuery(question: string) {
 }
 export function rankCandidates(chunks: Chunk[], question: string, vector: number[], mode: RetrievalMode = "hybrid") {
   const keyword = bm25(chunks, keywordQuery(question)).slice(0, 20);
-  const semantic = chunks.map((chunk) => ({ id: chunk.id, score: cosine(chunk.vector, vector) })).filter((row) => row.score > 0).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, 20);
+  const semantic = chunks.map((chunk) => ({ id: chunk.id, score: cosine(chunk.vector, vector) }))
+    .filter((row) => row.score > 0).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, 20);
   return { candidates: fuse(mode === "vector" ? [] : keyword, mode === "keyword" ? [] : semantic), keywordCount: keyword.length, vectorCount: semantic.length };
 }
 
@@ -105,49 +93,55 @@ function mergeSources(sources: RagSource[]): RagSource[] {
   return groups;
 }
 
+function finalize(sources: RagSource[]) {
+  return labelled(mergeSources(sources).sort((a, b) => b.score - a.score || a.noteId.localeCompare(b.noteId) || a.chunkIndex - b.chunkIndex));
+}
+const unranked = (id: string, score: number): Candidate => ({ id, score, bm25Rank: null, vectorRank: null });
+const comparable = (text: string) => text.replace(/\s+/g, " ");
+
+/** Turns ranked chunks into the numbered passages the model reads, in three passes that each stop at the budget. */
 export function selectContext(chunks: Chunk[], candidates: Candidate[], budgetBytes = 5500): RagSource[] {
   if (!candidates.length) return [];
   const byId = new Map(chunks.map((chunk) => [chunk.id, chunk]));
   const ranks = new Map(candidates.map((candidate) => [candidate.id, candidate]));
   const selected = new Map<string, RagSource>();
-  const finalize = (items: RagSource[]) => labelled(mergeSources(items).sort((a, b) => b.score - a.score || a.noteId.localeCompare(b.noteId) || a.chunkIndex - b.chunkIndex));
-  const fits = (items: RagSource[]) => { const result = finalize(items); return result.length <= 16 && contextBytes(result) <= budgetBytes; };
-  const best = byId.get(candidates[0].id);
-  // Full short documents are useful when this is the only document in scope,
-  // or both retrieval methods agree on a leading result. Never override folder scope.
-  if (best) {
-    const document = chunks.filter((chunk) => chunk.noteId === best.noteId);
-    const consensus = candidates[0].bm25Rank !== null && candidates[0].bm25Rank <= 3 && candidates[0].vectorRank !== null && candidates[0].vectorRank <= 3;
-    const uniqueNotes = new Set(chunks.map((chunk) => chunk.noteId)).size;
-    const whole = document.map((chunk) => asSource(chunk, ranks.get(chunk.id) ?? { id: chunk.id, score: candidates[0].score / 2, bm25Rank: null, vectorRank: null }));
-    if ((uniqueNotes === 1 || consensus) && document.length <= 20 && fits(whole)) {
-      for (const source of whole) selected.set(source.id, source);
-    }
-  }
-  const seen = new Set([...selected.values()].map((source) => source.text.replace(/\s+/g, " ")));
+  const fits = (sources: RagSource[]) => { const result = finalize(sources); return result.length <= 16 && contextBytes(result) <= budgetBytes; };
+
+  // Pass 1: the whole leading document, if it is short and clearly the right one.
+  const whole = leadingDocument(chunks, candidates[0], ranks);
+  if (fits(whole)) for (const source of whole) selected.set(source.id, source);
+
+  // Pass 2: the ranked chunks, best first, skipping repeated text.
+  const seen = new Set([...selected.values()].map((source) => comparable(source.text)));
   for (const candidate of candidates) {
-    if (selected.has(candidate.id)) continue;
     const chunk = byId.get(candidate.id);
-    if (!chunk) continue;
-    const key = chunk.text.replace(/\s+/g, " ");
-    if (seen.has(key)) continue;
+    if (!chunk || selected.has(chunk.id) || seen.has(comparable(chunk.text))) continue;
     const source = asSource(chunk, candidate);
     if (!fits([...selected.values(), source])) continue;
-    selected.set(source.id, source); seen.add(key);
+    selected.set(source.id, source); seen.add(comparable(chunk.text));
   }
-  // After ranked evidence, fill remaining space with adjacent context from the
-  // same section. Unrelated sections/documents cannot sneak in as neighbours.
+
+  // Pass 3: neighbours from the same section. Unrelated sections/documents
+  // cannot sneak in as neighbours.
   for (const primary of [...selected.values()]) {
     if (!primary.sectionHeading) continue;
     for (const neighbour of chunks.filter((chunk) => chunk.noteId === primary.noteId && chunk.page === primary.page && chunk.sectionHeading === primary.sectionHeading && Math.abs(chunk.chunkIndex - primary.chunkIndex) === 1)) {
       if (selected.has(neighbour.id)) continue;
-      const source = asSource(neighbour, ranks.get(neighbour.id) ?? { id: neighbour.id, score: primary.score / 2, bm25Rank: null, vectorRank: null });
+      const source = asSource(neighbour, ranks.get(neighbour.id) ?? unranked(neighbour.id, primary.score / 2));
       if (fits([...selected.values(), source])) selected.set(source.id, source);
     }
   }
   return finalize([...selected.values()]);
 }
 
-export function retrieve(chunks: Chunk[], question: string, vector: number[]): RagSource[] {
-  return selectContext(chunks, rankCandidates(chunks, question, vector).candidates);
+/** Every chunk of the best chunk's note, when it is the only note in scope or both
+ * retrievers put that chunk in their top three. Otherwise nothing. */
+function leadingDocument(chunks: Chunk[], top: Candidate, ranks: Map<string, Candidate>): RagSource[] {
+  const best = chunks.find((chunk) => chunk.id === top.id);
+  if (!best) return [];
+  const document = chunks.filter((chunk) => chunk.noteId === best.noteId);
+  const onlyNote = document.length === chunks.length;
+  const consensus = top.bm25Rank !== null && top.bm25Rank <= 3 && top.vectorRank !== null && top.vectorRank <= 3;
+  if (!(onlyNote || consensus) || document.length > 20) return [];
+  return document.map((chunk) => asSource(chunk, ranks.get(chunk.id) ?? unranked(chunk.id, top.score / 2)));
 }
